@@ -412,6 +412,23 @@ impl TerminalView {
         }
         let rows = self.pty.term.lock().screen_lines();
         let tracking = self.tracking(&event.modifiers);
+        let mode = *self.pty.term.lock().mode();
+        if tracking == Tracking::Off
+            && !mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+        {
+            if let Some(travel) = wheel::travel(event, height, rows, false, wheel::settings)
+                && travel != 0.0
+            {
+                let mut term = self.pty.term.lock();
+                self.term_scroll.add(travel, &mut term);
+                drop(term);
+                if self.pointer.selecting {
+                    self.extend();
+                }
+                cx.notify();
+            }
+            return;
+        }
         // A touchpad's pixels stay lines.
         let reporting = cfg!(windows)
             && tracking != Tracking::Off
@@ -439,7 +456,6 @@ impl TerminalView {
             event.delta
         );
         let (cell, ..) = self.cell_at(event.position);
-        let mode = *self.pty.term.lock().mode();
         if tracking != Tracking::Off {
             let turn = if steps > 0 {
                 Button::WheelUp
@@ -449,7 +465,7 @@ impl TerminalView {
             for _ in 0..steps.unsigned_abs() {
                 self.report(Some(turn), Gesture::Press, cell, &event.modifiers, tracking);
             }
-        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        } else {
             let arrow: &[u8] = match (steps > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -457,13 +473,6 @@ impl TerminalView {
                 (false, false) => b"\x1b[B",
             };
             self.pty.write(arrow.repeat(steps.unsigned_abs() as usize));
-        } else {
-            self.pty.term.lock().scroll_display(Scroll::Delta(steps));
-            // A selection drag runs on under the scrolled view.
-            if self.pointer.selecting {
-                self.extend();
-            }
-            cx.notify();
         }
     }
 }

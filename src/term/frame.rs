@@ -1,7 +1,7 @@
 use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
-    index::Point,
+    index::{Column, Line, Point},
     term::{Term, cell::Cell, cell::Flags, color::Colors, search::Match},
     vte::ansi::CursorShape,
 };
@@ -62,6 +62,8 @@ pub struct Cursor {
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub rows: Vec<Row>,
+    pub peek_top: Option<Row>,
+    pub scroll_frac: f32,
     pub cursor: Option<Cursor>,
     /// The cursor's row and column while on screen, shown or hidden.
     pub caret: Option<(usize, usize)>,
@@ -165,9 +167,47 @@ pub fn frame<T: EventListener>(
         .then_some((row as usize, at.column.0));
     Frame {
         rows,
+        peek_top: None,
+        scroll_frac: 0.0,
         cursor,
         caret,
     }
+}
+
+/// Builds the single history row directly above line 0 for fractional pixel scrolling.
+pub fn peek_above<T: EventListener>(term: &Term<T>, ink: &Ink) -> Option<Row> {
+    let offset = term.grid().display_offset();
+    if offset >= term.grid().history_size() {
+        return None;
+    }
+    let line = Line(-(offset as i32) - 1);
+    let grid_row = &term.grid()[line];
+    let colors = term.colors();
+    let mut row = Row::default();
+    for col in 0..term.columns() {
+        let cell = &grid_row[Column(col)];
+        let look = style(cell, ink, colors);
+        let spacer = cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+        let hidden = cell.flags.contains(Flags::HIDDEN) || cell.c == super::graphics::PLACEHOLDER;
+        let marks = cell.zerowidth().filter(|m| !m.is_empty());
+        let alone = (!hidden && (marks.is_some() || boxes::drawn(cell.c))).then(|| {
+            std::iter::once(cell.c)
+                .chain(marks.into_iter().flatten().copied())
+                .collect::<String>()
+        });
+        let shown = if spacer || hidden || alone.is_some() {
+            ' '
+        } else {
+            cell.c
+        };
+        push(&mut row, shown, look);
+        if let Some(alone) = alone {
+            row.alone.push((col, alone, look));
+        }
+    }
+    Some(row)
 }
 
 /// Ghostty's powerline glyphs, whose rows keep their ground.

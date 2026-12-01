@@ -1,5 +1,7 @@
 mod edges;
 mod glyphs;
+mod pictures;
+pub(super) mod scroll;
 pub(super) mod trail;
 
 use std::{rc::Rc, sync::Arc};
@@ -7,11 +9,13 @@ use std::{rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 use glyphs::draw;
+pub use pictures::drop_pictures;
+use pictures::paint_pictures;
 
 use alacritty_terminal::vte::ansi::CursorShape;
 use gpui::{
-    Bounds, ContentMask, Corners, ElementInputHandler, Entity, Font, FontId, FontStyle, FontWeight,
-    Hsla, IntoElement, PathBuilder, Pixels, Point, RenderImage, Size, StrikethroughStyle, Styled,
+    Bounds, ContentMask, ElementInputHandler, Entity, Font, FontId, FontStyle, FontWeight, Hsla,
+    IntoElement, PathBuilder, Pixels, Point, RenderImage, Size, StrikethroughStyle, Styled,
     TextRun, UnderlineStyle, Window, canvas, fill, outline, point, px, size,
 };
 
@@ -74,7 +78,7 @@ pub fn grid(
                         view.caret = caret;
                     }
                 }
-                if view.fit(columns, lines, cx) || moved {
+                if view.fit(columns, lines, cx) || moved || view.term_scroll.animating {
                     cx.notify();
                     window.request_animation_frame();
                 }
@@ -91,35 +95,46 @@ pub fn grid(
             let focus = input.read(cx).focus.clone();
             window.handle_input(&focus, ElementInputHandler::new(bounds, input.clone()), cx);
             let origin = snapped(bounds.origin, window);
+            let shifted = origin + point(px(0.), cell.height * frame.scroll_frac);
             drop_pictures(stale, window);
-            let top = |index: usize| origin + point(px(0.), cell.height * index as f32);
-            paint_pictures(&pictures, Layer::Under, origin, cell, window);
-            edges::paint(&frame, bounds, origin, &look, window);
-            paint_pictures(&pictures, Layer::Between, origin, cell, window);
-            for (index, row) in frame.rows.iter().enumerate() {
-                paint_text(row, top(index), &look, window);
-            }
-            paint_pictures(&pictures, Layer::Over, origin, cell, window);
-            match (&preedit, at, &cursor) {
-                (Some(text), Some(at), _) => paint_preedit(text, at, origin, &look, window),
-                (None, _, Some((cursor, shape))) => {
-                    let target = (cursor.row, cursor.column);
-                    let (at, tail) = {
-                        let view = input.read(cx);
-                        let at = view.trail.glide(target);
-                        let tail = view.trail.tail(at, target);
-                        (at, tail)
-                    };
-                    // Until both cursor head and trail catch up, keep animating.
-                    let end = (cursor.row as f32, cursor.column as f32);
-                    if at != end || (tail.0 - at.0).abs() > 0.02 || (tail.1 - at.1).abs() > 0.02 {
-                        window.request_animation_frame();
-                    }
-                    trail::paint(cursor, *shape, tail, at, origin, &look, window);
-                    paint_cursor(cursor, *shape, at, origin, &look, window)
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let top = |index: usize| shifted + point(px(0.), cell.height * index as f32);
+                paint_pictures(&pictures, Layer::Under, shifted, cell, window);
+                edges::paint(&frame, bounds, shifted, &look, window);
+                paint_pictures(&pictures, Layer::Between, shifted, cell, window);
+                if frame.scroll_frac > 0.002
+                    && let Some(peek) = &frame.peek_top
+                {
+                    paint_text(peek, shifted - point(px(0.), cell.height), &look, window);
                 }
-                _ => {}
-            }
+                for (index, row) in frame.rows.iter().enumerate() {
+                    paint_text(row, top(index), &look, window);
+                }
+                paint_pictures(&pictures, Layer::Over, shifted, cell, window);
+                match (&preedit, at, &cursor) {
+                    (Some(text), Some(at), _) => paint_preedit(text, at, shifted, &look, window),
+                    (None, _, Some((cursor, shape))) => {
+                        let target = (cursor.row, cursor.column);
+                        let (at, tail) = {
+                            let view = input.read(cx);
+                            let at = view.trail.glide(target);
+                            let tail = view.trail.tail(at, target);
+                            (at, tail)
+                        };
+                        // Until both cursor head and trail catch up, keep animating.
+                        let end = (cursor.row as f32, cursor.column as f32);
+                        if at != end
+                            || (tail.0 - at.0).abs() > 0.02
+                            || (tail.1 - at.1).abs() > 0.02
+                        {
+                            window.request_animation_frame();
+                        }
+                        trail::paint(cursor, *shape, tail, at, shifted, &look, window);
+                        paint_cursor(cursor, *shape, at, shifted, &look, window)
+                    }
+                    _ => {}
+                }
+            });
         },
     )
     .size_full()
@@ -193,49 +208,6 @@ fn spans(row: &super::frame::Row) -> Vec<(usize, usize, Style)> {
             span
         })
         .collect()
-}
-
-/// Takes textures out of the window's atlas.
-pub fn drop_pictures(pictures: Vec<Arc<RenderImage>>, window: &mut Window) {
-    if !pictures.is_empty() {
-        log::debug!("terminal: {} textures dropped", pictures.len());
-    }
-    for picture in pictures {
-        if let Err(error) = window.drop_image(picture) {
-            log::error!("terminal: a texture did not drop: {error:#}");
-        }
-    }
-}
-
-/// Kitty graphics placements of `layer`, cells measured from `origin`.
-fn paint_pictures(
-    pictures: &[Shown],
-    layer: Layer,
-    origin: Point<Pixels>,
-    cell: Size<Pixels>,
-    window: &mut Window,
-) {
-    let at = |cells: Bounds<f32>| {
-        Bounds::new(
-            origin + point(cell.width * cells.origin.x, cell.height * cells.origin.y),
-            size(
-                cell.width * cells.size.width,
-                cell.height * cells.size.height,
-            ),
-        )
-    };
-    for shown in pictures.iter().filter(|shown| shown.layer == layer) {
-        let (clip, whole) = (at(shown.clip), at(shown.whole));
-        let picture = Arc::clone(&shown.picture);
-        // A mask clips it; gpui's clip rounds to source pixels.
-        let mask = Some(ContentMask { bounds: clip });
-        let painted = window.with_content_mask(mask, |window| {
-            window.paint_image(whole, whole, Corners::default(), picture, 0, false)
-        });
-        if let Err(error) = painted {
-            log::error!("terminal: an image did not paint: {error:#}");
-        }
-    }
 }
 
 /// The columns of a row that paint a ground, with its color.

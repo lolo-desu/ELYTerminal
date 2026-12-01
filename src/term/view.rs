@@ -75,6 +75,8 @@ pub struct TerminalView {
     pub(super) caret: Bounds<Pixels>,
     /// Smooth cursor glide and lagging Kitty-style trail state.
     pub(super) trail: paint::trail::CursorTrail,
+    /// Continuous sub-line scrollback smoothing state for non-mouse-reporting shell views.
+    pub(super) term_scroll: paint::scroll::TermScroll,
     pub(super) pointer: Pointer,
     /// The mouse mode, as the tap follows it.
     pub(super) mouse: MouseMode,
@@ -168,6 +170,7 @@ impl TerminalView {
             marked: None,
             caret: Bounds::default(),
             trail: paint::trail::CursorTrail::default(),
+            term_scroll: paint::scroll::TermScroll::default(),
             pointer: Pointer::default(),
             mouse: MouseMode::default(),
             pictures: Pictures::default(),
@@ -244,6 +247,7 @@ impl TerminalView {
             paint::drop_pictures(self.pictures.release(), window);
             // Shown again, the cursor starts where it stands.
             self.trail.reset();
+            self.term_scroll.reset();
         }
         self.front = front;
     }
@@ -284,7 +288,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = SettingsStore::get(cx).clone();
         let theme = themes::active(&settings, window.appearance(), cx);
-        let term = self.pty.term.lock();
+        let mut term = self.pty.term.lock();
         let ink = Ink::new(&theme, term.colors());
         let lit = self.finder.as_ref().map_or_else(Vec::new, |finder| {
             finder.lit(&term, cx.theme().colors.warning)
@@ -304,7 +308,12 @@ impl Render for TerminalView {
                     ),
                 )
             });
+        let (scroll_frac, _) = self.term_scroll.step(&mut term);
         let mut shown = frame(&term, &ink, &lit, link.as_ref());
+        shown.scroll_frac = scroll_frac;
+        if scroll_frac > 0.002 {
+            shown.peek_top = super::frame::peek_above(&term, &ink);
+        }
         if self.herdr_tab_hidden && shown.rows.len() > self.size.1 {
             shown.rows.truncate(self.size.1);
             if shown.caret.is_some_and(|(row, _)| row >= self.size.1) {

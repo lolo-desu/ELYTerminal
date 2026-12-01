@@ -7,17 +7,16 @@ const NOTCH: f32 = if cfg!(target_os = "macos") { 3. } else { 1. };
 /// Windows' one screen at a time, in lines a notch.
 const PAGE: f32 = u32::MAX as f32;
 
-/// Whole local lines or Windows reporting notches; `rest` keeps parts.
-pub fn lines(
-    rest: &mut f32,
+/// Fractional lines moved by `event`, before integer quantization.
+pub fn travel(
     event: &ScrollEvent,
     height: Pixels,
     rows: usize,
     reporting: bool,
     settings: impl FnOnce() -> Option<(f32, f32)>,
-) -> Option<i32> {
+) -> Option<f32> {
     let page = rows as f32;
-    let travel = match event.delta {
+    let delta = match event.delta {
         ScrollDelta::Pixels(delta) => delta.y / height,
         // gpui gives Shift's notch sideways on Windows and Linux.
         ScrollDelta::Lines(delta) if event.modifiers.shift && delta.y == 0. && delta.x != 0. => {
@@ -41,7 +40,24 @@ pub fn lines(
             }
         }
     };
-    whole(rest, travel, page, event)
+    if delta.is_nan() {
+        log::error!("wheel: {:?} moves no number of lines", event.delta);
+        return None;
+    }
+    Some(delta)
+}
+
+/// Whole local lines or Windows reporting notches; `rest` keeps parts.
+pub fn lines(
+    rest: &mut f32,
+    event: &ScrollEvent,
+    height: Pixels,
+    rows: usize,
+    reporting: bool,
+    settings: impl FnOnce() -> Option<(f32, f32)>,
+) -> Option<i32> {
+    let delta = travel(event, height, rows, reporting, settings)?;
+    whole(rest, delta, rows as f32, event)
 }
 
 /// Whole notches, a trackpad's lines among them, for the font's size; `rest` keeps parts.

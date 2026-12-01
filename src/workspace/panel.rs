@@ -159,10 +159,6 @@ pub(super) fn herdr_orb(tab: &HerdrTab, ix: usize, now: Instant, cx: &App) -> Op
         orb::Look::Done => colors.success,
         orb::Look::Idle => colors.fg_muted,
     };
-    let badge_icon = match agent.app.as_str() {
-        "claude" | "agy" | "codex" => IconName::Sparkles,
-        _ => IconName::Terminal,
-    };
     let since = now.checked_sub(Duration::from_secs(2)).unwrap_or(now);
     let lines: Vec<SharedString> = tab
         .agents_hover
@@ -171,18 +167,11 @@ pub(super) fn herdr_orb(tab: &HerdrTab, ix: usize, now: Instant, cx: &App) -> Op
         .collect();
     let mut box_el = div()
         .id(("herdr-tab-status", ix))
+        .size(theme.icon_size(IconSize::Xl))
         .flex()
         .items_center()
-        .gap_1()
-        .child(Icon::new(badge_icon).size(IconSize::Xs).color(color))
-        .child(
-            div()
-                .size(theme.icon_size(IconSize::Lg))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(orb::lattice(agent.look, color, now, since)),
-        );
+        .justify_center()
+        .child(orb::lattice(agent.look, color, now, since));
     if !lines.is_empty() {
         let tip = Tooltip::rich(move |window, _| {
             let room = window.viewport_size().height - rems(3.).to_pixels(window.rem_size());

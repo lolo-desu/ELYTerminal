@@ -198,7 +198,7 @@ impl GitPanel {
 }
 
 impl Render for GitPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().size_full().flex().flex_col().gap_2();
         let (repo, commits) = match &self.state {
             State::Reading => return root,
@@ -261,21 +261,26 @@ impl Render for GitPanel {
             let list = CommitList::new("git-commits", commits);
             div().flex_1().min_h_0().child(list)
         });
+        let changes_box = div()
+            .id("git-changes-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.changes_scroll)
+            .children(cut(repo).map(|(listed, total)| {
+                let (listed, total) = (listed.to_string(), total.to_string());
+                let counts = [("listed", listed.as_str()), ("total", total.as_str())];
+                Caption::new(text(cx, "et.git.listed", &counts)).px_2()
+            }))
+            .child(changes);
         root.child(branch)
             .children(error)
-            .child(
-                div()
-                    .id("git-changes-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(cut(repo).map(|(listed, total)| {
-                        let (listed, total) = (listed.to_string(), total.to_string());
-                        let counts = [("listed", listed.as_str()), ("total", total.as_str())];
-                        Caption::new(text(cx, "et.git.listed", &counts)).px_2()
-                    }))
-                    .child(changes),
-            )
+            .child(div().flex_1().min_h_0().child(crate::smooth::wrap(
+                "git-changes-smooth",
+                &self.changes_scroll,
+                changes_box,
+                window,
+                cx,
+            )))
             .child(message)
             .children(
                 recent

@@ -1,5 +1,6 @@
 mod edges;
 mod glyphs;
+pub(super) mod trail;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -102,11 +103,19 @@ pub fn grid(
             match (&preedit, at, &cursor) {
                 (Some(text), Some(at), _) => paint_preedit(text, at, origin, &look, window),
                 (None, _, Some((cursor, shape))) => {
-                    let at = input.read(cx).glide_position((cursor.row, cursor.column));
-                    // Until it lands, the cursor draws again.
-                    if at != (cursor.row as f32, cursor.column as f32) {
+                    let target = (cursor.row, cursor.column);
+                    let (at, tail) = {
+                        let view = input.read(cx);
+                        let at = view.trail.glide(target);
+                        let tail = view.trail.tail(at, target);
+                        (at, tail)
+                    };
+                    // Until both cursor head and trail catch up, keep animating.
+                    let end = (cursor.row as f32, cursor.column as f32);
+                    if at != end || (tail.0 - at.0).abs() > 0.02 || (tail.1 - at.1).abs() > 0.02 {
                         window.request_animation_frame();
                     }
+                    trail::paint(cursor, *shape, tail, at, origin, &look, window);
                     paint_cursor(cursor, *shape, at, origin, &look, window)
                 }
                 _ => {}

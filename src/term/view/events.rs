@@ -138,4 +138,57 @@ impl TerminalView {
             Event::Exit => log::debug!("terminal {}: the grid closed", self.pty.pid),
         }
     }
+
+    /// Resizes the PTY, adding one hidden bottom row when herdr's own tab bar is cropped.
+    pub(in super::super) fn sync_pty_size(&mut self) {
+        let extra = usize::from(self.herdr_tab_hidden && self.size.1 > 1);
+        self.pty
+            .resize((self.size.0, self.size.1 + extra), self.cell);
+    }
+
+    /// Fits the grid to `columns` by `lines`; true when the size changed.
+    pub(in super::super) fn fit(
+        &mut self,
+        columns: usize,
+        lines: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let fitted = fit(columns, lines, self.cell);
+        let size = (usize::from(fitted.num_cols), usize::from(fitted.num_lines));
+        if size == self.size {
+            return false;
+        }
+        self.size = size;
+        self.sync_pty_size();
+        log::debug!("terminal {}: {} by {}", self.pty.pid, size.0, size.1);
+        self.search(false, cx);
+        true
+    }
+
+    /// Tells a program that asked, by mode 1004, when the terminal gains or loses focus.
+    pub(super) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = window.is_window_active();
+        if !self.active {
+            self.end_selection(cx);
+        }
+        let focused = self.focus.is_focused(window) && window.is_window_active();
+        if focused != self.focused {
+            self.focused = focused;
+            let asked = self.pty.term.lock().mode().contains(TermMode::FOCUS_IN_OUT);
+            log::debug!(
+                "terminal {}: focus {}{}",
+                self.pty.pid,
+                if focused { "in" } else { "out" },
+                if asked { ", reported" } else { "" }
+            );
+            if asked {
+                self.pty.write(if focused {
+                    &b"\x1b[I"[..]
+                } else {
+                    &b"\x1b[O"[..]
+                });
+            }
+        }
+        cx.notify();
+    }
 }

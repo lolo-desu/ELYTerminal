@@ -17,7 +17,7 @@ use ely_gpui_component::{
     lists::TreeDrag,
     theme::ActiveTheme,
 };
-use futures::StreamExt;
+use futures::{StreamExt, channel::mpsc};
 use gpui::{
     Bounds, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div,
@@ -48,9 +48,6 @@ use crate::{settings::SettingsStore, themes};
 /// How long the cursor shows, then hides, while it blinks.
 pub const BLINK: Duration = Duration::from_millis(600);
 
-/// How long the cursor glides to a new cell.
-const GLIDE: Duration = Duration::from_millis(90);
-
 /// What a terminal tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEvent {
@@ -65,6 +62,7 @@ pub enum TerminalEvent {
     /// A Files node's drag landed on it: the node's tree key.
     Dragged(SharedString),
     Focused,
+    Herdr,
 }
 
 /// A program on a pseudo-terminal, drawn cell by cell in the theme and font the settings choose.
@@ -75,10 +73,8 @@ pub struct TerminalView {
     pub(super) marked: Option<String>,
     /// The cursor's cell in the window, from the last layout.
     pub(super) caret: Bounds<Pixels>,
-    /// The cursor's glide to `target`: where it was drawn and when it set off.
-    glide: Option<((f32, f32), Instant)>,
-    /// The cell the cursor heads for; a new one starts a glide.
-    target: Option<(usize, usize)>,
+    /// Smooth cursor glide and lagging Kitty-style trail state.
+    pub(super) trail: paint::trail::CursorTrail,
     pub(super) pointer: Pointer,
     /// The mouse mode, as the tap follows it.
     pub(super) mouse: MouseMode,
@@ -89,6 +85,10 @@ pub struct TerminalView {
     pub(super) win32: bool,
     /// herdr's client leads the session, so herdr opens its panes' links.
     pub(super) herdr: bool,
+    pub(super) herdr_state: Option<super::HerdrState>,
+    pub(super) herdr_ssh: Option<Vec<String>>,
+    pub(super) herdr_tab_hidden: bool,
+    pub(super) herdr_wake: mpsc::UnboundedSender<()>,
     /// Keys whose press this terminal saw, so their releases may go out, each with how its press went.
     pub(super) held: HashMap<Held, Went>,
     pub(super) finder: Option<Finder>,
@@ -154,6 +154,7 @@ impl TerminalView {
             (term.columns(), term.screen_lines())
         };
         let focus = cx.focus_handle().tab_stop(true);
+        let (herdr_wake, herdr_rx) = mpsc::unbounded();
         let refocus =
             |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| view.refocus(window, cx);
         Self {
@@ -166,14 +167,17 @@ impl TerminalView {
             focus,
             marked: None,
             caret: Bounds::default(),
-            glide: None,
-            target: None,
+            trail: paint::trail::CursorTrail::default(),
             pointer: Pointer::default(),
             mouse: MouseMode::default(),
             pictures: Pictures::default(),
             #[cfg(windows)]
             win32: false,
             herdr: false,
+            herdr_state: None,
+            herdr_ssh: None,
+            herdr_tab_hidden: false,
+            herdr_wake,
             held: HashMap::new(),
             finder: None,
             size,
@@ -199,7 +203,7 @@ impl TerminalView {
             _compactor: Self::compactor(cx),
             stirred: Instant::now(),
             offset: 0,
-            _herdr: super::herdr::follow(cx),
+            _herdr: super::herdr::follow(herdr_rx, cx),
             _settings: cx.observe_global::<SettingsStore>(|view, cx| {
                 view.pty
                     .term
@@ -216,33 +220,9 @@ impl TerminalView {
         self.pty.pid
     }
 
-    /// Where the cursor is drawn on its way to `to`, in cells.
-    pub(super) fn glide_position(&self, to: (usize, usize)) -> (f32, f32) {
-        let end = (to.0 as f32, to.1 as f32);
-        match self.glide {
-            Some((from, start)) if self.target == Some(to) => {
-                let t = start.elapsed().as_secs_f32() / GLIDE.as_secs_f32();
-                if t >= 1. {
-                    return end;
-                }
-                let e = t * t * (3. - 2. * t);
-                (from.0 + (end.0 - from.0) * e, from.1 + (end.1 - from.1) * e)
-            }
-            _ => end,
-        }
-    }
-
-    /// Starts a glide from where the cursor is drawn when its cell changes.
+    /// Starts a glide and cursor trail from where the cursor is drawn when its cell changes.
     fn follow(&mut self, target: Option<(usize, usize)>, smooth: bool) {
-        match (self.target, target) {
-            (_, None) => self.glide = None,
-            (Some(from), Some(to)) if smooth && from != to => {
-                self.glide = Some((self.glide_position(from), Instant::now()));
-            }
-            (_, Some(_)) if !smooth => self.glide = None,
-            _ => {}
-        }
-        self.target = target;
+        self.trail.follow(target, smooth);
     }
 
     /// What programs in this terminal say they are doing.
@@ -263,7 +243,7 @@ impl TerminalView {
         } else if !front {
             paint::drop_pictures(self.pictures.release(), window);
             // Shown again, the cursor starts where it stands.
-            (self.glide, self.target) = (None, None);
+            self.trail.reset();
         }
         self.front = front;
     }
@@ -298,48 +278,6 @@ impl TerminalView {
             }
         })
     }
-
-    /// Fits the grid to `columns` by `lines`; true when the size changed.
-    pub(super) fn fit(&mut self, columns: usize, lines: usize, cx: &mut Context<Self>) -> bool {
-        let fitted = fit(columns, lines, self.cell);
-        let size = (usize::from(fitted.num_cols), usize::from(fitted.num_lines));
-        if size == self.size {
-            return false;
-        }
-        self.size = size;
-        self.pty.resize(size, self.cell);
-        log::debug!("terminal {}: {} by {}", self.pty.pid, size.0, size.1);
-        self.search(false, cx);
-        true
-    }
-
-    /// Tells a program that asked, by mode 1004, when the terminal gains or loses focus.
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = window.is_window_active();
-        // Its release may land in another app.
-        if !self.active {
-            self.end_selection(cx);
-        }
-        let focused = self.focus.is_focused(window) && window.is_window_active();
-        if focused != self.focused {
-            self.focused = focused;
-            let asked = self.pty.term.lock().mode().contains(TermMode::FOCUS_IN_OUT);
-            log::debug!(
-                "terminal {}: focus {}{}",
-                self.pty.pid,
-                if focused { "in" } else { "out" },
-                if asked { ", reported" } else { "" }
-            );
-            if asked {
-                self.pty.write(if focused {
-                    &b"\x1b[I"[..]
-                } else {
-                    &b"\x1b[O"[..]
-                });
-            }
-        }
-        cx.notify();
-    }
 }
 
 impl Render for TerminalView {
@@ -366,7 +304,20 @@ impl Render for TerminalView {
                     ),
                 )
             });
-        let shown = frame(&term, &ink, &lit, link.as_ref());
+        let mut shown = frame(&term, &ink, &lit, link.as_ref());
+        if self.herdr_tab_hidden && shown.rows.len() > self.size.1 {
+            shown.rows.truncate(self.size.1);
+            if shown.caret.is_some_and(|(row, _)| row >= self.size.1) {
+                shown.caret = None;
+            }
+            if shown
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.row >= self.size.1)
+            {
+                shown.cursor = None;
+            }
+        }
         let mut graphics = self.pty.graphics();
         // Only a drawn session ticks; a hidden one pauses.
         let next = graphics.tick(Instant::now());
@@ -374,7 +325,7 @@ impl Render for TerminalView {
             &graphics,
             &runs(&term),
             term.grid().display_offset(),
-            (term.columns(), term.screen_lines()),
+            self.size,
         );
         drop(graphics);
         self.animate = next.map(|delay| {
@@ -433,6 +384,11 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::wheel))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| view.drop_paths(paths, cx)))
             .on_drop(cx.listener(|view, drag: &TreeDrag, _, cx| view.dragged(drag, cx)))
+            .on_drop(
+                cx.listener(|view, drag: &crate::files::FileDrag, _, cx| {
+                    view.dragged_file(drag, cx)
+                }),
+            )
             .size_full()
             .px(px(settings.padding_x))
             .py(px(settings.padding_y))
@@ -460,7 +416,7 @@ impl Render for TerminalView {
                     let mut graphics = self.pty.graphics();
                     graphics.cell = (cell.0.into(), cell.1.into());
                     drop(graphics);
-                    self.pty.resize(self.size, cell);
+                    self.sync_pty_size();
                 }
                 let preedit = self.marked.clone();
                 root.child(paint::grid(

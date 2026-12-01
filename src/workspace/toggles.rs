@@ -4,10 +4,10 @@ use ely_gpui_component::{
     primitives::IconName,
     theme::ControlSize,
 };
-use gpui::{App, Context, Entity, SharedString};
+use gpui::{App, Context, Div, Entity, ParentElement as _, Styled as _, div};
 
 use super::Workspace;
-use crate::settings::{PanelTab, Settings, SettingsStore, window::OpenSettings};
+use crate::settings::{Settings, SettingsStore, window::OpenSettings};
 
 impl Workspace {
     /// Shows or hides a side column, as the settings keep it.
@@ -38,22 +38,6 @@ pub(super) fn gear(cx: &App) -> Option<IconButton> {
     })
 }
 
-/// Shows Git or Files in the right column, as the settings keep it.
-pub(super) fn show_tab(value: &SharedString, cx: &mut App) {
-    let panel = match value.as_ref() {
-        "git" => PanelTab::Git,
-        "files" => PanelTab::Files,
-        other => unreachable!("app: no {other} tab"),
-    };
-    if SettingsStore::get(cx).panel == panel {
-        return;
-    }
-    match SettingsStore::update(cx, |settings| settings.panel = panel) {
-        Ok(()) => log::info!("app: the right column shows {panel:?}"),
-        Err(error) => log::error!("app: the right column stays: {error:#}"),
-    }
-}
-
 /// A header button that hides or shows a column, saved.
 pub(super) fn column_toggle(
     workspace: &Entity<Workspace>,
@@ -68,4 +52,48 @@ pub(super) fn column_toggle(
         .size(ControlSize::Sm)
         .tooltip(text(cx, if shown { hide } else { show }, &[]))
         .on_click(move |_, _, cx| workspace.update(cx, |this, cx| this.toggle(flip, cx)))
+}
+
+/// A header button that calls a custom toggle handler on the workspace.
+pub(super) fn column_toggle_custom(
+    workspace: &Entity<Workspace>,
+    (id, icon): (&'static str, IconName),
+    tip_key: &str,
+    action: fn(&mut Workspace, &mut Context<Workspace>),
+    cx: &App,
+) -> IconButton {
+    let workspace = workspace.clone();
+    IconButton::new(id, icon)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .tooltip(text(cx, tip_key, &[]))
+        .on_click(move |_, _, cx| workspace.update(cx, action))
+}
+
+/// Top-right header controls: optional Git panel toggle alongside the settings gear.
+pub(super) fn end_controls(
+    workspace: &Entity<Workspace>,
+    show_toggle: bool,
+    git_shown: bool,
+    cx: &App,
+) -> Div {
+    let right = show_toggle.then(|| {
+        column_toggle_custom(
+            workspace,
+            ("toggle-panel", IconName::PanelRight),
+            if git_shown {
+                "et.tip.hide_panel"
+            } else {
+                "et.tip.show_panel"
+            },
+            Workspace::toggle_git_panel,
+            cx,
+        )
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .children(right)
+        .children(gear(cx))
 }

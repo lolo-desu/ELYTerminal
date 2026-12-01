@@ -7,7 +7,7 @@ use ely_gpui_component::{
     i18n::{I18n, text},
     lists::{ListItem, SelectableList},
     primitives::{FocusScope, Icon, IconName, Severity},
-    shell::{ColumnShell, ResizeBorder, ShellColumn},
+    shell::{ColumnShell, ShellColumn},
     theme::{ActiveTheme, ControlSize, IconSize},
 };
 use gpui::{
@@ -69,6 +69,7 @@ fn open_window(cx: &mut App) {
         }),
         // Ely's column draws the controls; only Linux reads this.
         window_decorations: Some(WindowDecorations::Client),
+        window_background: crate::blur::window_appearance(SettingsStore::get(cx)),
         ..Default::default()
     };
     match cx.open_window(options, |window, cx| {
@@ -417,6 +418,7 @@ impl Render for SettingsWindow {
             .child(page);
         // The categories and the page scroll apart.
         let shell = ColumnShell::new("settings")
+            .glass()
             .column(
                 ShellColumn::new("settings-sections")
                     .width(cx.theme().label_width() * 1.25)
@@ -442,7 +444,7 @@ impl Render for SettingsWindow {
                 window.activate_window();
             })
             .child(
-                ResizeBorder::new()
+                crate::client_frame::ClientFrame::new()
                     .child(FocusScope::new(&self.focus).root().size_full().child(shell)),
             )
     }

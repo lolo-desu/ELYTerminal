@@ -8,7 +8,10 @@ use ely_gpui_component::{
     git::{ChangeAction, ChangeSection, Commit, DiffLayout, Stretch},
     i18n::{I18n, text},
 };
-use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Task,
+    Window,
+};
 
 use self::view::{is_folder, shown};
 use super::{Change, Repo};
@@ -66,12 +69,20 @@ pub struct GitPanel {
     opening: Task<()>,
     /// The last action asked; each waits for the one before it.
     acting: Task<()>,
+    /// Whether `folder` is currently inside a git repository.
+    has_repo: bool,
+    changes_scroll: ScrollHandle,
     _language: Subscription,
 }
 
 impl EventEmitter<Acted> for GitPanel {}
 
 impl GitPanel {
+    /// Returns true when the shown folder belongs to a detected git repository.
+    pub fn in_repo(&self) -> bool {
+        self.has_repo
+    }
+
     pub fn new(folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (summary, description) = (
             text(cx, "et.git.summary", &[]),
@@ -97,6 +108,8 @@ impl GitPanel {
             reading: Task::ready(()),
             opening: Task::ready(()),
             acting: Task::ready(()),
+            has_repo: false,
+            changes_scroll: ScrollHandle::new(),
             _language: cx.observe_global::<I18n>(Self::speak),
         }
     }
@@ -164,6 +177,7 @@ impl GitPanel {
     }
 
     fn store(&mut self, read: anyhow::Result<Option<(Repo, Vec<Commit>)>>, cx: &mut Context<Self>) {
+        let has_repo = matches!(&read, Ok(Some(_)) | Err(_));
         let state = match read {
             Ok(Some((repo, commits))) => State::Read(repo, Rc::new(commits)),
             Ok(None) => State::Outside,
@@ -174,9 +188,10 @@ impl GitPanel {
             }
         };
         self.read = self.folder.clone();
-        if state == self.state {
+        if state == self.state && self.has_repo == has_repo {
             return;
         }
+        self.has_repo = has_repo;
         match &state {
             State::Read(repo, commits) => log::debug!(
                 "git panel: {} on {:?}, {} conflicted, {} staged, {} unstaged, {} untracked, {} commits",

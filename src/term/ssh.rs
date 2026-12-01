@@ -7,6 +7,9 @@ use super::{Pty, TerminalView};
 impl TerminalView {
     /// The options and destination of the ssh leading its foreground.
     pub fn reach(&self) -> anyhow::Result<Option<Vec<String>>> {
+        if let Some(reach) = &self.herdr_ssh {
+            return Ok(Some(reach.clone()));
+        }
         reach(&self.pty)
     }
 }
@@ -23,9 +26,54 @@ pub fn reach(pty: &Pty) -> anyhow::Result<Option<Vec<String>>> {
     let Some(args) = ssh_args(pty)? else {
         return Ok(None);
     };
-    let reach = options(&args).with_context(|| format!("ssh: {args:?} names no destination"))?;
+    let Some(reach) = from_argv(&args) else {
+        anyhow::bail!("ssh: {args:?} names no destination");
+    };
     log::info!("ssh: pane {} reaches {reach:?}", pty.pid);
     Ok(Some(reach))
+}
+
+/// The ssh options and destination from an argv that runs `ssh` directly or under `sshpass`.
+pub fn from_argv(args: &[String]) -> Option<Vec<String>> {
+    let slice = ssh_slice(args)?;
+    options(slice)
+}
+
+/// Strips an optional `sshpass` wrapper ahead of `ssh`.
+fn ssh_slice(args: &[String]) -> Option<&[String]> {
+    let first = args.first()?;
+    let name = std::path::Path::new(first)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(first.as_str());
+    if name.eq_ignore_ascii_case("ssh") || name.eq_ignore_ascii_case("ssh.exe") {
+        return Some(args);
+    }
+    if !name.eq_ignore_ascii_case("sshpass") {
+        return None;
+    }
+    let mut i = 1;
+    while let Some(arg) = args.get(i) {
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') {
+            break;
+        }
+        if matches!(arg.as_str(), "-p" | "-f" | "-d" | "-P") {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    let cmd = args.get(i)?;
+    let cmd_name = std::path::Path::new(cmd)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(cmd.as_str());
+    (cmd_name.eq_ignore_ascii_case("ssh") || cmd_name.eq_ignore_ascii_case("ssh.exe"))
+        .then(|| &args[i..])
 }
 
 #[cfg(unix)]
@@ -35,7 +83,10 @@ fn ssh_args(pty: &Pty) -> anyhow::Result<Option<Vec<String>>> {
         return Ok(None);
     };
     let exe = path(group).with_context(|| format!("ssh: process {group} does not read"))?;
-    if exe.file_name().is_none_or(|name| name != "ssh") {
+    let Some(name) = exe.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    if name != "ssh" && name != "sshpass" {
         return Ok(None);
     }
     Ok(Some(args(group).with_context(|| {
@@ -132,5 +183,18 @@ mod tests {
         );
         assert!(reach("ssh -p").is_none(), "an option without its value");
         assert!(reach("ssh -v").is_none(), "no destination");
+        let wrapped: Vec<String> = "sshpass -e ssh -o ConnectTimeout=10 10.80.19.10"
+            .split(' ')
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            super::from_argv(&wrapped).unwrap(),
+            ["-o", "ConnectTimeout=10", "10.80.19.10"]
+        );
+        let with_pw: Vec<String> = "sshpass -p secret ssh root@192.168.1.100"
+            .split(' ')
+            .map(String::from)
+            .collect();
+        assert_eq!(super::from_argv(&with_pw).unwrap(), ["root@192.168.1.100"]);
     }
 }

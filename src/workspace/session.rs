@@ -1,9 +1,16 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use anyhow::Context as _;
-use gpui::{Context, EntityId, Window};
+use ely_gpui_component::{
+    buttons::{ButtonVariant, IconButton},
+    i18n::text,
+    primitives::IconName,
+    shell::ShellColumn,
+    theme::ControlSize,
+};
+use gpui::{Context, EntityId, ParentElement as _, Styled as _, Window, div};
 
-use super::Workspace;
+use super::{Side, Workspace};
 use crate::{
     sessions::Program,
     settings::{self, SettingsStore, StartIn},
@@ -15,6 +22,61 @@ use crate::{
 };
 
 impl Workspace {
+    pub(super) fn on_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.herdr_state(cx).is_some() {
+            self.herdr_new_tab(window, cx);
+        } else {
+            self.new_session(window, cx);
+        }
+    }
+
+    pub(super) fn on_close_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.herdr_state(cx).is_some() {
+            self.herdr_close_focused_tab(window, cx);
+        } else {
+            let focused = self.sessions[self.active].focused;
+            self.close_asked(self.active, Some(focused), window, cx);
+        }
+    }
+
+    pub(super) fn on_step_session(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.herdr_state(cx).is_some() {
+            self.herdr_step_tab(forward, window, cx);
+        } else {
+            self.step(forward, window, cx);
+        }
+    }
+
+    pub(super) fn on_last_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.herdr_state(cx).is_some() {
+            self.herdr_select_last_tab(window, cx);
+        } else {
+            self.select(self.sessions.len().saturating_sub(1), window, cx);
+        }
+    }
+
+    pub(super) fn on_select_session(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.herdr_state(cx).is_some() {
+            if !self.herdr_select_tab(index, window, cx) {
+                cx.propagate();
+            }
+        } else if index < self.sessions.len() {
+            self.select(index, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     /// Shows the next session, or the one before, round the ends.
     pub(super) fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.sessions.len();
@@ -187,5 +249,44 @@ impl Workspace {
             .expect("the session opened");
         self.select(index, window, cx);
         Ok(())
+    }
+
+    /// Renders the left sessions (or herdr tab management) column.
+    pub(super) fn sessions_column(
+        &self,
+        left: IconButton,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> ShellColumn {
+        let workspace = cx.entity();
+        let drag_sessions = SettingsStore::get(cx).drag_sessions;
+        let herdr = self.herdr_state(cx);
+        let (tip, list) = match herdr {
+            Some(ref state) => (
+                text(cx, "et.herdr.new_tab", &[]),
+                self.herdr_tab_list(state, now, cx),
+            ),
+            None => (
+                text(cx, "et.session.new", &[]),
+                self.session_list(drag_sessions, now, cx),
+            ),
+        };
+        let new = IconButton::new("new-session", IconName::Plus)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .tooltip(tip)
+            .on_click(move |_, window, cx| {
+                workspace.update(cx, |this, cx| this.on_new_session(window, cx))
+            });
+        let column = self
+            .side_column(Side::Sessions, cx)
+            .leading(left)
+            // Commands first, so a narrow header clips it last.
+            .action(self.commands_button(cx))
+            .action(new)
+            .action(crate::profiles::button(&cx.entity(), &self.found, cx));
+        column
+            .child(div().flex_1().min_h_0().child(self.with_pinned(list, cx)))
+            .child(self.left_files_drawer(cx))
     }
 }

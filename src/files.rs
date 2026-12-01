@@ -5,38 +5,42 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
+use ely_gpui_component::{data_display::Tone, lists::TreeNode, primitives::IconName};
 use ely_gpui_component::{
-    data_display::Tone,
-    lists::{GitStatus, Tree, TreeNode},
+    lists::GitStatus,
     menus::{ContextMenu, Menu},
-    primitives::IconName,
+    primitives::Severity,
 };
 use gpui::{
     AppContext, Context, EventEmitter, IntoElement, ParentElement, Pixels, Point, Render,
-    SharedString, Styled, Task, Window,
+    SharedString, Styled, Task, UniformListScrollHandle, Window, div,
 };
 
-use crate::{
-    sessions,
-    settings::{PanelTab, SettingsStore},
-};
+use crate::settings::SettingsStore;
 
 mod list;
 mod marks;
 mod menu;
+mod ops;
 mod remote;
+mod tree;
 
 #[cfg(test)]
 use list::Entry;
 use list::{Listing, list};
 pub use remote::Remote;
+pub use tree::FileDrag;
 
-use marks::{Marked, mark_key, remark};
+#[cfg(test)]
+use marks::mark_key;
+use marks::{Marked, remark};
 
 /// How often Files reads its open folders again.
 const POLL: Duration = Duration::from_secs(1);
 
 /// Git's mark on a node: its letter and tint; a dot on a folder that holds changes.
+#[cfg(test)]
 fn badge(node: TreeNode, mark: Option<GitStatus>, dirty: bool) -> TreeNode {
     let (note, tone) = match mark {
         Some(GitStatus::Modified) => ("M", Tone::Warning),
@@ -84,6 +88,7 @@ struct MenuAsk {
     at: Option<Point<Pixels>>,
     path: PathBuf,
     here: PathBuf,
+    folder: bool,
 }
 
 /// The Files panel: the shown session's folder as a tree, Git's marks on names.
@@ -108,9 +113,16 @@ pub struct Files {
     /// A Git check running, and whether another follows it.
     marking: (bool, bool),
     polling: Task<()>,
+    acting: Task<()>,
     menu: Option<MenuAsk>,
+    selected: Option<SharedString>,
+    destroying: Option<PathBuf>,
+    notice: Option<(Severity, SharedString)>,
+    scroll: UniformListScrollHandle,
     /// The host the root lies on, listed through its ssh.
     remote: Option<Arc<Remote>>,
+    /// Whether the bottom-left Files drawer is currently expanded.
+    visible: bool,
 }
 
 impl EventEmitter<Here> for Files {}
@@ -131,9 +143,32 @@ impl Files {
             checking: Task::ready(()),
             marking: (false, false),
             polling: Task::ready(()),
+            acting: Task::ready(()),
             menu: None,
+            selected: None,
+            destroying: None,
+            notice: None,
+            scroll: UniformListScrollHandle::new(),
             remote: None,
+            visible: false,
         }
+    }
+
+    /// Updates visibility so background polling and refreshes run when the drawer expands.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible && !self.busy {
+            self.read(cx);
+        }
+        cx.notify();
+    }
+
+    /// Quietly syncs visibility during layout changes without re-notifying.
+    pub fn set_visible_quiet(&mut self, visible: bool) {
+        self.visible = visible;
     }
 
     /// Reads open folders and Git's marks each second, shown.
@@ -149,8 +184,7 @@ impl Files {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let settings = SettingsStore::get(cx);
-        let showing = settings.show_panel && settings.panel == PanelTab::Files;
+        let showing = self.visible && cx.has_global::<SettingsStore>();
         if !showing {
             return;
         }
@@ -344,35 +378,25 @@ impl Files {
         })
     }
 
-    /// The tree opened `folder`, unread so far.
-    fn load(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
-        self.open.insert(folder);
-        self.read(cx);
-    }
-
-    /// The open folders' keys, so a remounted tree opens them.
-    fn open_keys(&self) -> Vec<SharedString> {
-        let mut keys: Vec<SharedString> = self.open.iter().map(|folder| key(folder)).collect();
-        keys.sort();
-        keys
-    }
-
-    /// Opens the menu for tree key `of` at the pointer.
-    fn ask(&mut self, of: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        match self.named(of) {
-            Some((path, folder)) => {
-                let n = self.menu.as_ref().map_or(0, |ask| ask.n).saturating_add(1);
-                log::info!("files: menu for {}", path.display());
-                self.menu = Some(MenuAsk {
-                    n,
-                    at: Some(at),
-                    here: here_folder(&path, folder),
-                    path,
-                });
-                cx.notify();
-            }
-            None => log::warn!("files: {of} to open a menu is gone"),
-        }
+    /// Opens the menu for `path` at the pointer.
+    fn ask_entry(
+        &mut self,
+        path: PathBuf,
+        here: PathBuf,
+        folder: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let n = self.menu.as_ref().map_or(0, |ask| ask.n).saturating_add(1);
+        log::info!("files: menu for {}", path.display());
+        self.menu = Some(MenuAsk {
+            n,
+            at: Some(at),
+            path,
+            here,
+            folder,
+        });
+        cx.notify();
     }
 
     /// The menu's request, once: a remounted menu would replay it.
@@ -400,6 +424,7 @@ impl Files {
     }
 
     /// Folder `path`'s node, its entries once read; `untracked` when an untracked folder holds it.
+    #[cfg(test)]
     fn folder(&self, path: &Path, label: String, untracked: bool) -> TreeNode {
         let own = |path: &Path| self.marks.get(mark_key(path).as_ref()).copied();
         let mark = own(path).or(untracked.then_some(GitStatus::Untracked));
@@ -410,7 +435,7 @@ impl Files {
             Some(Err(_)) => return node.children([]).note("unreadable").tone(Tone::Danger),
             Some(Ok(entries)) => node.children(entries.iter().map(|entry| {
                 let path = path.join(&entry.name);
-                let label = sessions::one_line(&entry.name.to_string_lossy());
+                let label = crate::sessions::one_line(&entry.name.to_string_lossy());
                 if entry.folder {
                     return self.folder(&path, label, inside);
                 }
@@ -427,63 +452,40 @@ impl Files {
 }
 
 impl Render for Files {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let home = dirs::home_dir();
-        let label = match self.root.file_name() {
-            Some(name) if home.as_deref() != Some(self.root.as_path()) => {
-                sessions::one_line(&name.to_string_lossy())
-            }
-            _ => sessions::shown(&self.root, home.as_deref()),
-        };
-        let (load, open, asked) = (cx.entity(), cx.entity(), cx.entity());
-        let toggled = cx.entity();
-        let tree = Tree::new(
-            ("files", self.generation),
-            [self.folder(&self.root, label, false)],
-        )
-        .open(self.open_keys())
-        .on_load(move |key, _, cx| {
-            load.update(cx, |files, cx| match files.path(key) {
-                Some(folder) => files.load(folder, cx),
-                None => log::warn!("files: {key} to read is gone"),
-            })
-        })
-        .on_toggle(move |key, open, cx| {
-            toggled.update(cx, |files, cx| match files.path(key) {
-                Some(folder) => files.toggle(folder, open, cx),
-                None => log::warn!("files: {key} to open or close is gone"),
-            })
-        })
-        .on_activate(move |key, _, cx| match open.read(cx).path(key) {
-            Some(path) if open.read(cx).remote.is_some() => {
-                log::info!(
-                    "files: {} lies on another host; it opens nowhere here",
-                    path.display()
-                )
-            }
-            Some(path) => {
-                log::info!("files: opening {}", path.display());
-                cx.open_with_system(&path)
-            }
-            None => log::warn!("files: {key} to open is gone"),
-        });
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tree = self.render_tree(window, cx);
+        let notice = self.notice_banner(cx);
+        let dialog = self.destroy_dialog(cx);
+        let body = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(notice)
+            .child(div().flex_1().min_h_0().child(tree))
+            .children(dialog);
         if !SettingsStore::get(cx).files_menu {
-            return tree.size_full().into_any_element();
+            return body.into_any_element();
         }
-        let tree = tree
-            .on_context(move |key, at, _, cx| asked.update(cx, |files, cx| files.ask(key, at, cx)));
+        let local = self.remote.is_none();
         let items = match &self.menu {
-            Some(ask) => {
-                let here = self.remote.is_none().then(|| ask.here.clone());
-                menu::row(&cx.entity(), ask.path.clone(), here, cx)
-            }
+            Some(ask) => menu::row(
+                &cx.entity(),
+                ask.path.clone(),
+                ask.here.clone(),
+                ask.folder,
+                local,
+                ask.path == self.root,
+                cx,
+            ),
             None => Menu::new(),
         };
         let request = self.request();
         ContextMenu::new(("files-menu", self.generation), items)
             .manual(request)
             .size_full()
-            .child(tree.size_full())
+            .child(body)
             .into_any_element()
     }
 }

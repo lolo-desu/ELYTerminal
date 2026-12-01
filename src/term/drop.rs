@@ -81,6 +81,11 @@ impl TerminalView {
         cx.emit(TerminalEvent::Dragged(drag.key().clone()));
     }
 
+    /// A custom Files tree row drag landed here; its owner resolves the key to a path.
+    pub(super) fn dragged_file(&mut self, drag: &crate::files::FileDrag, cx: &mut Context<Self>) {
+        cx.emit(TerminalEvent::Dragged(drag.key.clone()));
+    }
+
     /// Types `paths` at the cursor as a paste, for the session's shell, or a POSIX shell's when they lie on the host ssh reaches; one it cannot take typed stops it.
     pub fn type_paths(&mut self, paths: &[PathBuf], remote: bool, cx: &mut Context<Self>) {
         let quote = if remote { Quote::Posix } else { self.pty.quote };

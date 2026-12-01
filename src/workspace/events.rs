@@ -53,6 +53,10 @@ impl Workspace {
                 session.waiting = true;
             }
             TerminalEvent::Shows(_) | TerminalEvent::Ended(_) => {}
+            TerminalEvent::Herdr => {
+                cx.notify();
+                return;
+            }
             TerminalEvent::Dragged(key) => {
                 if index != self.active {
                     return;

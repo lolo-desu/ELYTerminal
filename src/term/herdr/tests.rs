@@ -1,3 +1,5 @@
+use std::io::{BufRead, BufReader, Write};
+
 use super::*;
 
 /// A root that makes a path absolute here.
@@ -165,6 +167,36 @@ fn herdr_s_agents_whose_state_it_knows_are_records_by_pane() {
     );
     let older = reply.replace(&format!(r#","agents":[{}]"#, agents.join(",")), "");
     assert_eq!(shows(&older).expect("a herdr before agents").1, []);
+}
+
+#[test]
+fn herdr_tab_bar_mode_and_full_snapshot_parse_correctly() {
+    assert_eq!(
+        api::parse_tab_bar_mode(
+            "[ui]\ntab_bar_position = \"bottom\"\nhide_tab_bar_when_single_tab = true\n"
+        ),
+        api::TabBarMode::BottomMulti
+    );
+    assert_eq!(
+        api::parse_tab_bar_mode(
+            "[ui]\ntab_bar_position = \"bottom\"\nhide_tab_bar_when_single_tab = false\n"
+        ),
+        api::TabBarMode::BottomAlways
+    );
+    assert_eq!(
+        api::parse_tab_bar_mode("[ui]\ntab_bar_position = \"top\"\n"),
+        api::TabBarMode::Other
+    );
+    let sock = PathBuf::from("/tmp/herdr.sock");
+    let one_tab = r#"{"id":"elyterminal","result":{"type":"session_snapshot","snapshot":{"focused_workspace_id":"w1","focused_tab_id":"w1:t1","focused_pane_id":"w1:p1","workspaces":[{"workspace_id":"w1","number":1,"label":"main","focused":true}],"tabs":[{"tab_id":"w1:t1","workspace_id":"w1","number":1,"label":"alpha","focused":true,"pane_count":1,"agent_status":"idle"}],"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1","cwd":"/srv","focused":true}],"agents":[]}}}"#;
+    let (_, _, state) =
+        api::parse_full(&sock, one_tab, api::TabBarMode::BottomMulti).expect("one tab");
+    assert!(!state.hides_bottom_row());
+    assert_eq!(state.tabs.len(), 1);
+    assert_eq!(state.tabs[0].label, "alpha");
+    let (_, _, state_always) =
+        api::parse_full(&sock, one_tab, api::TabBarMode::BottomAlways).expect("always");
+    assert!(state_always.hides_bottom_row());
 }
 
 #[cfg(unix)]

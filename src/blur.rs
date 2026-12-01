@@ -28,6 +28,16 @@ pub fn appearance(settings: &Settings) -> WindowBackgroundAppearance {
     }
 }
 
+/// Surface appearance passed to GPUI: Linux client-decorated windows keep an alpha channel even when opaque.
+pub fn window_appearance(settings: &Settings) -> WindowBackgroundAppearance {
+    let chosen = appearance(settings);
+    if cfg!(target_os = "linux") && chosen == WindowBackgroundAppearance::Opaque {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        chosen
+    }
+}
+
 /// Whether the window can wear Windows 11's Mica.
 pub fn mica() -> bool {
     #[cfg(windows)]
@@ -94,7 +104,7 @@ impl Blur {
             return;
         }
         self.shown = wanted;
-        window.set_background_appearance(wanted);
+        window.set_background_appearance(window_appearance(settings));
         log::info!("blur: the window is {wanted:?} on {}", std::env::consts::OS);
         #[cfg(target_os = "macos")]
         if wanted == WindowBackgroundAppearance::Blurred {

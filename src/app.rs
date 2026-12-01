@@ -222,7 +222,7 @@ fn open_started(
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Workspace>> {
     let (bounds, display_id) = opening_bounds(cx);
-    let background = blur::appearance(SettingsStore::get(cx));
+    let background = blur::window_appearance(SettingsStore::get(cx));
     let least = px(*settings::WINDOW.start());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

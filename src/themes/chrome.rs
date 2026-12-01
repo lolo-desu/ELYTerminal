@@ -88,7 +88,10 @@ pub fn apply(cx: &mut App) {
     } else {
         Mode::Light
     };
-    Theme::set_palette(mode, Some(palette(&theme, opacity)), cx);
+    let mut built = palette(&theme, opacity);
+    // ClientFrame paints the rounded window ground so ColumnShell's square fill must stay clear.
+    built.glass = gpui::transparent_black();
+    Theme::set_palette(mode, Some(built), cx);
     Theme::set_mode_now(mode, cx);
     log::info!("theme: {} in {mode:?}, glass at {opacity}", theme.id);
 }

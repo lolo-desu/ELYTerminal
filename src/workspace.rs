@@ -1,12 +1,11 @@
 use std::time::Instant;
 
 use ely_gpui_component::{
-    buttons::{ButtonVariant, IconButton},
+    forms::TextInput,
     i18n::text,
     primitives::{FocusScope, IconName},
-    shell::{ColumnShell, ResizeBorder, ShellColumn},
-    theme::{ActiveTheme, ControlSize},
-    typography::Caption,
+    shell::{ColumnShell, ShellColumn},
+    theme::ActiveTheme,
 };
 use gpui::{
     Action, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -20,7 +19,7 @@ use crate::{
     git::panel::{Acted, GitPanel},
     menus,
     sessions::{self, Layout, Program, Session, orb},
-    settings::{PanelTab, SettingsStore},
+    settings::SettingsStore,
     term::{Events, Launch, Pty},
 };
 
@@ -29,9 +28,11 @@ mod control;
 mod events;
 mod folder;
 mod groups;
+mod herdr_tabs;
 mod leave;
 mod panel;
 mod panes;
+mod portrait;
 mod rename;
 mod reorder;
 mod restore;
@@ -95,16 +96,22 @@ pub struct Workspace {
     /// The shells this system holds, found as the window opened.
     found: Vec<crate::profiles::Found>,
     choosing_folder: bool,
-    folder_actions: bool,
+    files_open: bool,
+    bottom_open: bool,
+    bottom_tab: portrait::BottomTab,
+    git_was_repo: bool,
+    git_manual: Option<bool>,
     /// The Commands palette is open.
     commands: bool,
     /// A close that waits for the user's word, and the programs it would end.
     leaving: Option<(Leave, Vec<String>)>,
     /// The sessions' groups, in the order their rows show.
     groups: Vec<groups::Group>,
+    herdr_renaming: Option<(String, Entity<TextInput>, Subscription)>,
     kept: restore::Kept,
     _settings: Subscription,
     _acted: Subscription,
+    _git: Subscription,
     _here: Subscription,
 }
 
@@ -137,6 +144,14 @@ impl Workspace {
                 folder::failed(error, window, cx);
             }
         });
+        let observe_git = cx.observe(&git, |this, git, cx| {
+            let in_repo = git.read(cx).in_repo();
+            if in_repo != this.git_was_repo {
+                this.git_was_repo = in_repo;
+                this.git_manual = None;
+            }
+            cx.notify();
+        });
         let mut workspace = Self {
             focus: cx.focus_handle(),
             sessions: Vec::new(),
@@ -148,21 +163,22 @@ impl Workspace {
             ticking: None,
             found: crate::profiles::detected(),
             choosing_folder: false,
-            folder_actions: false,
+            files_open: false,
+            bottom_open: true,
+            bottom_tab: portrait::BottomTab::Tabs,
+            git_was_repo: false,
+            git_manual: None,
             commands: false,
             leaving: None,
             groups: Vec::new(),
+            herdr_renaming: None,
             kept: restore::Kept::at_quit(cx),
             _settings: cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
                 this.background.follow(window, SettingsStore::get(cx));
-                let settings = SettingsStore::get(cx);
-                if !settings.files_menu || !settings.show_panel || settings.panel != PanelTab::Files
-                {
-                    this.folder_actions = false;
-                }
                 cx.notify();
             }),
             _acted: acted,
+            _git: observe_git,
             _here: here,
         };
         workspace.add((pty, events, launch), program, window, cx);
@@ -201,6 +217,14 @@ impl Workspace {
         let mut moving = false;
         for session in &mut self.sessions {
             moving |= session.note(now, cx);
+        }
+        if let Some(state) = self.herdr_state(cx) {
+            moving |= state.tabs.iter().any(|tab| {
+                matches!(
+                    tab.agent.as_ref().map(|a| a.look),
+                    Some(orb::Look::Working(_) | orb::Look::Waiting)
+                )
+            });
         }
         let moving = moving && SettingsStore::get(cx).show_sessions;
         if moving == self.ticking.is_some() {
@@ -323,23 +347,18 @@ impl Render for Workspace {
             |settings| settings.show_sessions = !settings.show_sessions,
             cx,
         );
-        let right = column_toggle(
-            &workspace,
-            ("toggle-panel", IconName::PanelRight),
-            (
-                settings.show_panel,
-                ["et.tip.hide_panel", "et.tip.show_panel"],
-            ),
-            |settings| settings.show_panel = !settings.show_panel,
-            cx,
-        );
-        let gear = toggles::gear(cx);
-        let end = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(right)
-            .children(gear);
+        let vp = window.viewport_size();
+        let portrait = vp.height > vp.width;
+        let want_files = if portrait {
+            self.bottom_open && self.bottom_tab == portrait::BottomTab::Files
+        } else {
+            settings.show_sessions && self.files_open
+        };
+        self.files
+            .update(cx, |files, _| files.set_visible_quiet(want_files));
+        let git_available = self.git_available(cx);
+        let git_shown = !portrait && self.git_shown(cx);
+        let end = toggles::end_controls(&workspace, !portrait && git_available, git_shown, cx);
         let this = cx.entity();
         let mut shell = ColumnShell::new("workspace")
             .glass()
@@ -358,70 +377,42 @@ impl Render for Workspace {
                 .when(many, |panes| panes.p(cx.theme().handle_hit()))
                 .child(panes::draw(&session.layout, session, &weak, window, cx))
         });
-        let mut terminal = ShellColumn::new("terminal")
-            .title(self.title().to_string())
-            .title_menu(rename::header(&cx.entity(), cx))
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .children(shown)
-                    .child(wallpaper::ruler()),
-            );
-        if settings.show_sessions {
-            let list = self.session_list(settings.drag_sessions, now, cx);
-            let new = IconButton::new("new-session", IconName::Plus)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .tooltip(text(cx, "et.session.new", &[]))
-                .on_click(move |_, window, cx| {
-                    workspace.update(cx, |this, cx| this.new_session(window, cx))
-                });
-            let column = self
-                .side_column(Side::Sessions, cx)
-                .leading(left)
-                // Commands first, so a narrow header clips it last.
-                .action(self.commands_button(cx))
-                .action(new)
-                .action(crate::profiles::button(&cx.entity(), &self.found, cx));
-            shell = shell.column(column.child(self.with_pinned(list, cx)));
+        if portrait {
+            shell = shell.column(self.portrait_column(shown, end, git_available, now, window, cx));
         } else {
-            terminal = terminal.leading(left);
-        }
-        if settings.show_panel {
-            let tab = settings.panel;
-            let switch = self.panel_tabs(cx);
-            let quiet = self
-                .sessions
-                .get(self.active)
-                .is_some_and(|session| !session.pane().reports);
-            let caption = || {
-                Caption::new(text(cx, "et.panel.no_folder", &[]))
-                    .px_3()
-                    .pt_2()
-            };
-            // Hidden, not dropped, so each keeps its state.
-            let body = |on: bool| {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .p_2()
-                    .when(!on, |body| body.hidden())
-            };
-            // Git's list draws every row, so terminal output must not redraw it.
-            let fill = || StyleRefinement::default().size_full();
-            shell = shell.column(terminal).column(
-                self.side_column(Side::Panel, cx)
-                    .action(end)
-                    // Below the title bar, clear of Windows' caption buttons.
-                    .child(div().flex().justify_center().px_2().pt_2().child(switch))
-                    .child(div().flex_none().child(self.folder_actions(cx)))
-                    .children(quiet.then(caption))
-                    .child(body(tab == PanelTab::Git).child(self.git.clone().cached(fill())))
-                    .child(body(tab == PanelTab::Files).child(self.files.clone())),
-            );
-        } else {
-            shell = shell.column(terminal.action(end));
+            let mut terminal = ShellColumn::new("terminal")
+                .title(self.title().to_string())
+                .title_menu(rename::header(&cx.entity(), cx))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .children(shown)
+                        .child(wallpaper::ruler()),
+                );
+            if settings.show_sessions {
+                shell = shell.column(self.sessions_column(left, now, cx));
+            } else {
+                terminal = terminal.leading(left);
+            }
+            if git_shown {
+                // Git's list draws every row, so terminal output must not redraw it.
+                let fill = || StyleRefinement::default().size_full();
+                shell = shell.column(terminal).column(
+                    self.side_column(Side::Panel, cx)
+                        .title(text(cx, "et.panel.git", &[]))
+                        .action(end)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .p_2()
+                                .child(self.git.clone().cached(fill())),
+                        ),
+                );
+            } else {
+                shell = shell.column(terminal.action(end));
+            }
         }
         // The context sits above the focus root, so its keys work wherever focus is; the palette sits outside it.
         let root = div()
@@ -434,18 +425,19 @@ impl Render for Workspace {
                     cx,
                 )
             }))
-            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
-                this.toggle(|settings| settings.show_panel = !settings.show_panel, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                let focused = this.sessions[this.active].focused;
-                this.close_asked(this.active, Some(focused), window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.toggle_git_panel(cx)))
             .on_action(
-                cx.listener(|this, _: &PreviousSession, window, cx| this.step(false, window, cx)),
+                cx.listener(|this, _: &NewSession, window, cx| this.on_new_session(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &CloseSession, window, cx| this.on_close_session(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextSession, window, cx| {
+                this.on_step_session(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
+                this.on_step_session(false, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
                 this.split(gpui::Axis::Horizontal, window, cx)
             }))
@@ -461,19 +453,19 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, MovePane(toward): &MovePane, _, cx| this.move_pane(*toward, cx)),
             )
-            .on_action(cx.listener(|this, _: &LastSession, window, cx| {
-                this.select(this.sessions.len().saturating_sub(1), window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &LastSession, window, cx| this.on_last_session(window, cx)),
+            )
             .on_action(cx.listener(|this, select: &SelectSession, window, cx| {
-                if select.0 < this.sessions.len() {
-                    this.select(select.0, window, cx);
-                } else {
-                    cx.propagate();
-                }
+                this.on_select_session(select.0, window, cx)
             }))
             .child(
-                ResizeBorder::new()
-                    .when(self.background.see_through(), ResizeBorder::glass)
+                crate::client_frame::ClientFrame::new()
+                    .ground(if settings.background_image.is_empty() {
+                        base.alpha(settings.background_opacity)
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .child(
                         FocusScope::new(&self.focus).root().size_full().child(
                             div()

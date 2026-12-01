@@ -1,5 +1,6 @@
 pub mod app;
 pub mod blur;
+pub mod client_frame;
 pub mod control;
 #[cfg(windows)]
 pub mod defterm;
@@ -17,6 +18,7 @@ pub mod profiles;
 pub mod registry;
 pub mod sessions;
 pub mod settings;
+pub mod smooth;
 pub mod term;
 #[cfg(test)]
 mod testlog;

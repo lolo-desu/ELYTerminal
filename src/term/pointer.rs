@@ -40,8 +40,8 @@ pub struct Pointer {
     last: Option<(usize, usize)>,
     /// Wheel travel short of a line, in lines.
     rest: f32,
-    /// Paced single-line wheel emitter for mouse-reporting TUI apps like herdr.
-    pub(super) pacer: super::paint::scroll::WheelPacer,
+    /// Windows mouse reporting keeps fractional notches apart from local lines.
+    report_rest: f32,
     /// Ctrl's wheel travel short of a notch.
     zoom_rest: f32,
 }
@@ -138,17 +138,6 @@ impl TerminalView {
         } else {
             self.mouse.tracking
         }
-    }
-
-    pub(super) fn report_wheel(
-        &mut self,
-        button: Button,
-        gesture: Gesture,
-        cell: (usize, usize),
-        modifiers: &Modifiers,
-        tracking: Tracking,
-    ) {
-        self.report(Some(button), gesture, cell, modifiers, tracking);
     }
 
     fn report(
@@ -366,7 +355,6 @@ impl TerminalView {
     /// Ends the mouse's gesture as releases would: a hidden terminal hears none.
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
         self.pointer.hover = None;
-        self.pointer.pacer.reset();
         self.end_selection(cx);
         self.pointer.click = None;
         for held in self.pointer.pressed.clone() {
@@ -424,51 +412,59 @@ impl TerminalView {
         }
         let rows = self.pty.term.lock().screen_lines();
         let tracking = self.tracking(&event.modifiers);
-        let mode = *self.pty.term.lock().mode();
-        if tracking == Tracking::Off
-            && !mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-        {
-            if let Some(travel) = wheel::travel(event, height, rows, false, wheel::settings)
-                && travel != 0.0
-            {
-                let mut term = self.pty.term.lock();
-                self.term_scroll.add(travel, &mut term);
-                drop(term);
-                if self.pointer.selecting {
-                    self.extend();
-                }
-                cx.notify();
-            }
-            return;
-        }
-        let (cell, ..) = self.cell_at(event.position);
-        if tracking != Tracking::Off {
-            let reporting = cfg!(windows) && matches!(event.delta, ScrollDelta::Lines(_));
-            if let Some(travel) = wheel::travel(event, height, rows, reporting, wheel::settings) {
-                super::paint::scroll::pace_wheel(self, travel, cell, event.modifiers, tracking, cx);
-            }
-            return;
-        }
-        let Some(steps) = wheel::lines(
-            &mut self.pointer.rest,
-            event,
-            height,
-            rows,
-            false,
-            wheel::settings,
-        ) else {
+        // A touchpad's pixels stay lines.
+        let reporting = cfg!(windows)
+            && tracking != Tracking::Off
+            && matches!(event.delta, ScrollDelta::Lines(_));
+        let rest = if reporting {
+            &mut self.pointer.report_rest
+        } else {
+            &mut self.pointer.rest
+        };
+        let Some(steps) = wheel::lines(rest, event, height, rows, reporting, wheel::settings)
+        else {
             return;
         };
         if steps == 0 {
             return;
         }
-        let arrow: &[u8] = match (steps > 0, mode.contains(TermMode::APP_CURSOR)) {
-            (true, true) => b"\x1bOA",
-            (true, false) => b"\x1b[A",
-            (false, true) => b"\x1bOB",
-            (false, false) => b"\x1b[B",
+        let shift = if event.modifiers.shift {
+            " with Shift"
+        } else {
+            ""
         };
-        self.pty.write(arrow.repeat(steps.unsigned_abs() as usize));
+        log::trace!(
+            "terminal {}: wheel {:?}{shift}, {steps} steps",
+            self.pty.pid,
+            event.delta
+        );
+        let (cell, ..) = self.cell_at(event.position);
+        let mode = *self.pty.term.lock().mode();
+        if tracking != Tracking::Off {
+            let turn = if steps > 0 {
+                Button::WheelUp
+            } else {
+                Button::WheelDown
+            };
+            for _ in 0..steps.unsigned_abs() {
+                self.report(Some(turn), Gesture::Press, cell, &event.modifiers, tracking);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let arrow: &[u8] = match (steps > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.pty.write(arrow.repeat(steps.unsigned_abs() as usize));
+        } else {
+            self.pty.term.lock().scroll_display(Scroll::Delta(steps));
+            // A selection drag runs on under the scrolled view.
+            if self.pointer.selecting {
+                self.extend();
+            }
+            cx.notify();
+        }
     }
 }
 

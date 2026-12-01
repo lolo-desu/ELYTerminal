@@ -1,7 +1,6 @@
 mod edges;
 mod glyphs;
 mod pictures;
-pub(super) mod scroll;
 pub(super) mod trail;
 
 use std::{rc::Rc, sync::Arc};
@@ -76,9 +75,12 @@ pub fn grid(
                     if caret != view.caret {
                         log::trace!("terminal {}: the caret moves to {caret:?}", view.pty.pid);
                         view.caret = caret;
+                        if view.focus.is_focused(window) {
+                            window.invalidate_character_coordinates();
+                        }
                     }
                 }
-                if view.fit(columns, lines, cx) || moved || view.term_scroll.animating {
+                if view.fit(columns, lines, cx) || moved {
                     cx.notify();
                     window.request_animation_frame();
                 }
@@ -95,46 +97,35 @@ pub fn grid(
             let focus = input.read(cx).focus.clone();
             window.handle_input(&focus, ElementInputHandler::new(bounds, input.clone()), cx);
             let origin = snapped(bounds.origin, window);
-            let shifted = origin + point(px(0.), cell.height * frame.scroll_frac);
             drop_pictures(stale, window);
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                let top = |index: usize| shifted + point(px(0.), cell.height * index as f32);
-                paint_pictures(&pictures, Layer::Under, shifted, cell, window);
-                edges::paint(&frame, bounds, shifted, &look, window);
-                paint_pictures(&pictures, Layer::Between, shifted, cell, window);
-                if frame.scroll_frac > 0.002
-                    && let Some(peek) = &frame.peek_top
-                {
-                    paint_text(peek, shifted - point(px(0.), cell.height), &look, window);
-                }
-                for (index, row) in frame.rows.iter().enumerate() {
-                    paint_text(row, top(index), &look, window);
-                }
-                paint_pictures(&pictures, Layer::Over, shifted, cell, window);
-                match (&preedit, at, &cursor) {
-                    (Some(text), Some(at), _) => paint_preedit(text, at, shifted, &look, window),
-                    (None, _, Some((cursor, shape))) => {
-                        let target = (cursor.row, cursor.column);
-                        let (at, tail) = {
-                            let view = input.read(cx);
-                            let at = view.trail.glide(target);
-                            let tail = view.trail.tail(at, target);
-                            (at, tail)
-                        };
-                        // Until both cursor head and trail catch up, keep animating.
-                        let end = (cursor.row as f32, cursor.column as f32);
-                        if at != end
-                            || (tail.0 - at.0).abs() > 0.02
-                            || (tail.1 - at.1).abs() > 0.02
-                        {
-                            window.request_animation_frame();
-                        }
-                        trail::paint(cursor, *shape, tail, at, shifted, &look, window);
-                        paint_cursor(cursor, *shape, at, shifted, &look, window)
+            let top = |index: usize| origin + point(px(0.), cell.height * index as f32);
+            paint_pictures(&pictures, Layer::Under, origin, cell, window);
+            edges::paint(&frame, bounds, origin, &look, window);
+            paint_pictures(&pictures, Layer::Between, origin, cell, window);
+            for (index, row) in frame.rows.iter().enumerate() {
+                paint_text(row, top(index), &look, window);
+            }
+            paint_pictures(&pictures, Layer::Over, origin, cell, window);
+            match (&preedit, at, &cursor) {
+                (Some(text), Some(at), _) => paint_preedit(text, at, origin, &look, window),
+                (None, _, Some((cursor, shape))) => {
+                    let target = (cursor.row, cursor.column);
+                    let (at, tail) = {
+                        let view = input.read(cx);
+                        let at = view.trail.glide(target);
+                        let tail = view.trail.tail(at, target);
+                        (at, tail)
+                    };
+                    // Until both cursor head and trail catch up, keep animating.
+                    let end = (cursor.row as f32, cursor.column as f32);
+                    if at != end || (tail.0 - at.0).abs() > 0.02 || (tail.1 - at.1).abs() > 0.02 {
+                        window.request_animation_frame();
                     }
-                    _ => {}
+                    trail::paint(cursor, *shape, tail, at, origin, &look, window);
+                    paint_cursor(cursor, *shape, at, origin, &look, window)
                 }
-            });
+                _ => {}
+            }
         },
     )
     .size_full()

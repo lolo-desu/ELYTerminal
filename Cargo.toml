@@ -79,7 +79,7 @@ vte = { git = "https://github.com/ELY-Open-Source/vte.git", rev = "8fa83a9b51cad
 xim-ctext = { path = "vendor/xim-ctext" }
 gpui-pre-windows = { git = "https://github.com/ELY-Open-Source/gpui-pre-windows.git", rev = "6bf3f0f6df98194042cc63ca1f15c23fbc08f8bb" }
 gpui-pre-macos = { git = "https://github.com/ELY-Open-Source/gpui-pre-macos.git", rev = "e43b723425b0f9574cd64ba9428da3e80d2dcbdc" }
-gpui-pre-linux = { git = "https://github.com/ELY-Open-Source/gpui-pre-linux.git", rev = "f2b1f3c3bb843750d585bddf611ff587dc4f55e3" }
+gpui-pre-linux = { path = "../gpui-pre-linux" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

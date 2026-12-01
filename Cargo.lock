@@ -2851,7 +2851,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.14"
-source = "git+https://github.com/ELY-Open-Source/gpui-pre-linux.git?rev=f2b1f3c3bb843750d585bddf611ff587dc4f55e3#f2b1f3c3bb843750d585bddf611ff587dc4f55e3"
 dependencies = [
  "accesskit",
  "accesskit_unix",

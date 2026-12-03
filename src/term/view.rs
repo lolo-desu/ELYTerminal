@@ -75,6 +75,8 @@ pub struct TerminalView {
     pub(super) caret: Bounds<Pixels>,
     /// Smooth cursor glide and lagging Kitty-style trail state.
     pub(super) trail: paint::trail::CursorTrail,
+    /// Frame-delta sub-pixel smooth scrolling for herdr, TUIs, and plain terminals.
+    pub(super) scroll: paint::scroll::SmoothScroll,
     pub(super) pointer: Pointer,
     /// The mouse mode, as the tap follows it.
     pub(super) mouse: MouseMode,
@@ -170,6 +172,7 @@ impl TerminalView {
             marked: None,
             caret: Bounds::default(),
             trail: paint::trail::CursorTrail::default(),
+            scroll: paint::scroll::SmoothScroll::default(),
             pointer: Pointer::default(),
             mouse: MouseMode::default(),
             pictures: Pictures::default(),
@@ -252,6 +255,7 @@ impl TerminalView {
             paint::drop_pictures(self.pictures.release(), window);
             // Shown again, the cursor starts where it stands.
             self.trail.reset();
+            self.scroll.reset();
         }
         self.front = front;
     }
@@ -326,6 +330,12 @@ impl Render for TerminalView {
                 shown.cursor = None;
             }
         }
+        let (pane_rects, focused_tab) = match self.herdr_state.as_ref() {
+            Some(state) => (state.pane_rects.as_slice(), state.focused_tab_id.as_deref()),
+            None => (&[][..], None),
+        };
+        self.scroll
+            .observe(&shown, self.size, pane_rects, focused_tab);
         let mut graphics = self.pty.graphics();
         // Only a drawn session ticks; a hidden one pauses.
         let next = graphics.tick(Instant::now());

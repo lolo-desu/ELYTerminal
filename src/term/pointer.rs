@@ -428,6 +428,7 @@ impl TerminalView {
         if steps == 0 {
             return;
         }
+        self.scroll.note_intent();
         let shift = if event.modifiers.shift {
             " with Shift"
         } else {

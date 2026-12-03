@@ -51,6 +51,15 @@ pub struct HerdrWorkspace {
     pub focused: bool,
 }
 
+/// Cell-space rectangle of one visible herdr pane in the focused tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
 /// Live herdr snapshot used by the left sidebar and terminal cropping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HerdrState {
@@ -61,6 +70,7 @@ pub struct HerdrState {
     pub focused_pane_id: Option<String>,
     pub tabs: Vec<HerdrTab>,
     pub workspaces: Vec<HerdrWorkspace>,
+    pub pane_rects: Vec<PaneRect>,
     pub bar: TabBarMode,
 }
 
@@ -106,7 +116,30 @@ struct Session {
     tabs: Vec<TabRow>,
     panes: Vec<PaneRow>,
     #[serde(default)]
+    layouts: Vec<LayoutRow>,
+    #[serde(default)]
     agents: Vec<AgentRow>,
+}
+
+#[derive(Deserialize)]
+struct LayoutRow {
+    #[serde(default)]
+    tab_id: String,
+    #[serde(default)]
+    panes: Vec<LayoutPane>,
+}
+
+#[derive(Deserialize)]
+struct LayoutPane {
+    rect: LayoutRect,
+}
+
+#[derive(Deserialize)]
+struct LayoutRect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
 }
 
 #[derive(Deserialize)]
@@ -400,6 +433,30 @@ pub fn parse_full(socket: &Path, reply: &str, bar: TabBarMode) -> anyhow::Result
         }
         None => None,
     };
+    let pane_rects = session
+        .layouts
+        .iter()
+        .find(|layout| {
+            session
+                .focused_tab_id
+                .as_deref()
+                .is_some_and(|id| layout.tab_id == id)
+        })
+        .or_else(|| session.layouts.first())
+        .map(|layout| {
+            layout
+                .panes
+                .iter()
+                .filter(|pane| pane.rect.width > 0 && pane.rect.height > 0)
+                .map(|pane| PaneRect {
+                    x: pane.rect.x,
+                    y: pane.rect.y,
+                    width: pane.rect.width,
+                    height: pane.rect.height,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let state = HerdrState {
         socket: socket.to_path_buf(),
         workspace_id: active_ws,
@@ -408,6 +465,7 @@ pub fn parse_full(socket: &Path, reply: &str, bar: TabBarMode) -> anyhow::Result
         focused_pane_id: session.focused_pane_id,
         tabs,
         workspaces,
+        pane_rects,
         bar,
     };
     Ok((focused_pane, records, state))

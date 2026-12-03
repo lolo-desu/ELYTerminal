@@ -1,6 +1,7 @@
 mod edges;
 mod glyphs;
 mod pictures;
+pub(super) mod scroll;
 pub(super) mod trail;
 
 use std::{rc::Rc, sync::Arc};
@@ -101,37 +102,206 @@ pub fn grid(
             window.handle_input(&focus, ElementInputHandler::new(bounds, input.clone()), cx);
             let origin = snapped(bounds.origin, window);
             drop_pictures(stale, window);
+            let columns = (bounds.size.width / cell.width).floor() as usize;
+            let (scroll_bands, scroll_animating) = input
+                .update(cx, |view, _| view.scroll.advance(columns, frame.rows.len()));
+            if scroll_animating {
+                window.request_animation_frame();
+            }
             let top = |index: usize| origin + point(px(0.), cell.height * index as f32);
             paint_pictures(&pictures, Layer::Under, origin, cell, window);
-            edges::paint(&frame, bounds, origin, &look, window);
-            paint_pictures(&pictures, Layer::Between, origin, cell, window);
-            for (index, row) in frame.rows.iter().enumerate() {
-                paint_text(row, top(index), &look, window);
-            }
-            paint_pictures(&pictures, Layer::Over, origin, cell, window);
-            match (&preedit, at, &cursor) {
-                (Some(text), Some(at), _) => paint_preedit(text, at, origin, &look, window),
-                (None, _, Some((cursor, shape))) => {
-                    let target = (cursor.row, cursor.column);
-                    let (at, tail) = {
-                        let view = input.read(cx);
-                        let at = view.trail.glide(target);
-                        let tail = view.trail.tail(at, target);
-                        (at, tail)
-                    };
-                    // Until both cursor head and trail catch up, keep animating.
-                    let end = (cursor.row as f32, cursor.column as f32);
-                    if at != end || (tail.0 - at.0).abs() > 0.02 || (tail.1 - at.1).abs() > 0.02 {
-                        window.request_animation_frame();
-                    }
-                    trail::paint(cursor, *shape, tail, at, origin, &look, window);
-                    paint_cursor(cursor, *shape, at, origin, &look, window)
+
+            if scroll_bands.is_empty() {
+                edges::paint(&frame, bounds, origin, &look, window);
+                paint_pictures(&pictures, Layer::Between, origin, cell, window);
+                for (index, row) in frame.rows.iter().enumerate() {
+                    paint_text(row, top(index), &look, window);
                 }
-                _ => {}
+                paint_pictures(&pictures, Layer::Over, origin, cell, window);
+                paint_overlay(&preedit, at, &cursor, &input, origin, &look, window, cx);
+            } else {
+                // Static pass: paint only the regions outside active scroll bands so
+                // translucent / blurred glass backgrounds stay clean with zero ghosting.
+                for (index, row) in frame.rows.iter().enumerate() {
+                    let static_spans = unmasked_column_spans(index, columns, &scroll_bands);
+                    if static_spans.is_empty() {
+                        continue;
+                    }
+                    let row_top = top(index);
+                    if static_spans.len() == 1 && static_spans[0] == (0, columns) {
+                        paint_row_bg(row, row_top, &look, window);
+                        paint_text(row, row_top, &look, window);
+                    } else {
+                        for (c0, c1) in static_spans {
+                            let clip = Bounds::from_corners(
+                                point(origin.x + cell.width * c0 as f32, row_top.y),
+                                point(
+                                    if c1 >= columns {
+                                        bounds.right()
+                                    } else {
+                                        origin.x + cell.width * c1 as f32
+                                    },
+                                    row_top.y + cell.height,
+                                ),
+                            );
+                            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                                paint_row_bg(row, row_top, &look, window);
+                                paint_text(row, row_top, &look, window);
+                            });
+                        }
+                    }
+                }
+                paint_pictures(&pictures, Layer::Between, origin, cell, window);
+                paint_pictures(&pictures, Layer::Over, origin, cell, window);
+
+                // Animated pass: each scrolling band is shifted by continuous sub-pixel `dy`
+                // (snapping back to crisp device pixels once settled) and clipped to its region.
+                let mut cursor_painted_in_band = false;
+                for band in &scroll_bands {
+                    let dy = cell.height * band.offset_lines;
+                    let clip_left = if band.col_start == 0 {
+                        bounds.origin.x
+                    } else {
+                        origin.x + cell.width * band.col_start as f32
+                    };
+                    let clip_right = if band.col_end >= columns {
+                        bounds.right()
+                    } else {
+                        origin.x + cell.width * band.col_end as f32
+                    };
+                    let clip_top = origin.y + cell.height * band.band_top as f32;
+                    let clip_bottom = if band.band_bottom >= frame.rows.len() {
+                        bounds.bottom().max(origin.y + cell.height * band.band_bottom as f32)
+                    } else {
+                        origin.y + cell.height * band.band_bottom as f32
+                    };
+                    let clip = Bounds::from_corners(
+                        point(clip_left, clip_top),
+                        point(clip_right, clip_bottom),
+                    );
+                    let shifted = origin + point(px(0.), dy);
+                    let cursor_in_band = cursor
+                        .as_ref()
+                        .is_some_and(|(c, _)| band.contains(c.row, c.column))
+                        || (preedit.is_some()
+                            && at.is_some_and(|(r, c)| band.contains(r, c)));
+                    if cursor_in_band {
+                        cursor_painted_in_band = true;
+                    }
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        for r in band.band_top..band.band_bottom.min(frame.rows.len()) {
+                            let row = &frame.rows[r];
+                            let row_top = shifted + point(px(0.), cell.height * r as f32);
+                            paint_row_bg(row, row_top, &look, window);
+                            paint_text(row, row_top, &look, window);
+                        }
+                        if dy < px(0.) {
+                            for (i, row) in band.edge_rows.iter().enumerate() {
+                                let row_top = shifted
+                                    + point(px(0.), cell.height * (band.band_bottom + i) as f32);
+                                paint_row_bg(row, row_top, &look, window);
+                                paint_text(row, row_top, &look, window);
+                            }
+                        } else if dy > px(0.) {
+                            let n = band.edge_rows.len();
+                            for (i, row) in band.edge_rows.iter().enumerate() {
+                                let row_top = shifted
+                                    + point(
+                                        px(0.),
+                                        cell.height * (band.band_top as f32 - n as f32 + i as f32),
+                                    );
+                                paint_row_bg(row, row_top, &look, window);
+                                paint_text(row, row_top, &look, window);
+                            }
+                        }
+                        if cursor_in_band {
+                            paint_overlay(
+                                &preedit, at, &cursor, &input, shifted, &look, window, cx,
+                            );
+                        }
+                    });
+                }
+                if !cursor_painted_in_band {
+                    paint_overlay(&preedit, at, &cursor, &input, origin, &look, window, cx);
+                }
             }
         },
     )
     .size_full()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_overlay(
+    preedit: &Option<String>,
+    at: Option<(usize, usize)>,
+    cursor: &Option<(Cursor, CursorShape)>,
+    input: &Entity<TerminalView>,
+    origin: Point<Pixels>,
+    look: &Look,
+    window: &mut Window,
+    cx: &gpui::App,
+) {
+    match (preedit, at, cursor) {
+        (Some(text), Some(at), _) => paint_preedit(text, at, origin, look, window),
+        (None, _, Some((cursor, shape))) => {
+            let target = (cursor.row, cursor.column);
+            let (at, tail) = {
+                let view = input.read(cx);
+                let at = view.trail.glide(target);
+                let tail = view.trail.tail(at, target);
+                (at, tail)
+            };
+            // Until both cursor head and trail catch up, keep animating.
+            let end = (cursor.row as f32, cursor.column as f32);
+            if at != end || (tail.0 - at.0).abs() > 0.02 || (tail.1 - at.1).abs() > 0.02 {
+                window.request_animation_frame();
+            }
+            trail::paint(cursor, *shape, tail, at, origin, look, window);
+            paint_cursor(cursor, *shape, at, origin, look, window)
+        }
+        _ => {}
+    }
+}
+
+fn paint_row_bg(row: &super::frame::Row, top: Point<Pixels>, look: &Look, window: &mut Window) {
+    let cell = look.cell;
+    for (column, count, bg) in grounds(row) {
+        let corner = top + point(cell.width * column as f32, px(0.));
+        window.paint_quad(fill(
+            Bounds::new(corner, size(cell.width * count as f32, cell.height)),
+            bg,
+        ));
+    }
+}
+
+/// Returns the column ranges in `0..columns` on `row` that are NOT covered by any animated band.
+fn unmasked_column_spans(
+    row: usize,
+    columns: usize,
+    bands: &[scroll::ScrollBand],
+) -> Vec<(usize, usize)> {
+    let mut covered: Vec<(usize, usize)> = bands
+        .iter()
+        .filter(|b| (b.band_top..b.band_bottom).contains(&row))
+        .map(|b| (b.col_start.min(columns), b.col_end.min(columns)))
+        .filter(|(a, b)| a < b)
+        .collect();
+    if covered.is_empty() {
+        return vec![(0, columns)];
+    }
+    covered.sort_unstable();
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    for (start, end) in covered {
+        if start > cursor {
+            out.push((cursor, start));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < columns {
+        out.push((cursor, columns));
+    }
+    out
 }
 
 /// `origin` on a whole device pixel.

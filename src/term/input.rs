@@ -71,6 +71,14 @@ impl TerminalView {
         };
         let id = held(&event.keystroke, facts);
         let prior = self.held.get(&id).copied();
+        if matches!(event.keystroke.key.as_str(), "pageup" | "pagedown")
+            || (event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform
+                && matches!(event.keystroke.key.as_str(), "u" | "d" | "b" | "f"))
+        {
+            self.scroll.note_intent();
+        }
         let went = self.send(&event.keystroke, action, facts, prior, cx);
         self.held.insert(id, went.unwrap_or(Went::Bytes));
         if went.is_some() {

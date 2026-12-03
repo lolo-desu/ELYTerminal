@@ -8,11 +8,15 @@ use ely_gpui_component::{
     theme::{ActiveTheme, ControlSize},
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowHandle, div,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, InteractiveElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, WindowHandle,
+    div,
 };
 
-use super::Workspace;
+use super::{
+    Workspace,
+    switch::Palette::{Commands, Sessions},
+};
 use crate::{
     keymap::{self, Command},
     settings::{SettingsStore, window::SettingsWindow},
@@ -27,16 +31,10 @@ impl Workspace {
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .tooltip(text(cx, "et.session.commands", &[]))
-            .on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| {
-                    log::info!("app: the Commands palette opens");
-                    this.commands = true;
-                    cx.notify();
-                })
-            })
+            .on_click(move |_, _, cx| this.update(cx, |this, cx| this.open_palette(Commands, cx)))
     }
 
-    /// The sessions' rows over the pinned commands' buttons.
+    /// The sessions' rows over the Commands button and the pinned commands' buttons.
     pub(super) fn with_pinned(&self, list: AnyElement, cx: &mut Context<Self>) -> Div {
         let rows = div()
             .id("sessions")
@@ -50,11 +48,18 @@ impl Workspace {
             .flex_col()
             .size_full()
             .child(rows)
-            .children(self.pinned(cx))
+            // A line above the foot; its clip is its bounds.
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(gpui::px(1.))
+                    .bg(cx.theme().colors.border),
+            )
+            .child(self.foot(cx))
     }
 
-    /// A button for each pinned command, in the table's order, run in the shown session's focused pane.
-    fn pinned(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    /// The Commands button, then a button for each pinned command, in the table's order, run in the shown session's focused pane.
+    fn foot(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let pinned = &SettingsStore::get(cx).pinned;
         let this = cx.entity();
         let buttons: Vec<_> = keymap::commands()
@@ -78,21 +83,79 @@ impl Workspace {
                     })
             })
             .collect();
-        (!buttons.is_empty()).then(|| {
-            // At most half the column, scrolling, so the sessions' rows keep the rest.
-            div()
-                .id("pinned")
-                .flex_shrink_0()
-                .max_h(gpui::relative(0.5))
-                .overflow_y_scroll()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .p_2()
-                .border_t_1()
-                .border_color(cx.theme().colors.border)
-                .children(buttons)
-        })
+        let snippets = self.snippet_buttons(1 + buttons.len(), cx);
+        // At most half the column, scrolling, so the sessions' rows keep the rest.
+        div()
+            .id("pinned")
+            .flex_shrink_0()
+            .max_h(gpui::relative(0.5))
+            .overflow_y_scroll()
+            .track_scroll(&self.foot_scroll)
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .p_2()
+            .child(self.commands_button(cx))
+            .children(buttons)
+            .children(snippets)
+            .child(self.foot_ruler())
+    }
+
+    /// Notes the foot's scroll as each frame draws it.
+    fn foot_ruler(&self) -> impl gpui::IntoElement {
+        let (scroll, drawn) = (self.foot_scroll.clone(), self.foot_drawn.clone());
+        let note = move |_, _, _: &mut Window, _: &mut App| {
+            let now = scroll.offset();
+            if drawn.replace(Some(now)) != Some(now) {
+                log::debug!("app: the foot shows its scroll at {:?}", now.y);
+            }
+        };
+        gpui::canvas(|_, _, _| (), note).absolute().size_0()
+    }
+
+    /// A button per snippet, the foot's children from `first` on.
+    fn snippet_buttons(&self, first: usize, cx: &mut Context<Self>) -> Vec<Button> {
+        let snippets = SettingsStore::get(cx).snippets.clone();
+        let this = cx.entity();
+        let button = |(index, snippet): (usize, crate::settings::Snippet)| {
+            let this = this.clone();
+            let scroll = self.foot_scroll.clone();
+            let drawn = self.foot_drawn.clone();
+            let id = gpui::ElementId::Name(format!("snippet {}", snippet.name).into());
+            Button::new(id, snippet.name.clone())
+                .size(ControlSize::Sm)
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |event, window, cx| {
+                    // A key runs only a snippet drawn whole.
+                    if let ClickEvent::Keyboard(key) = event {
+                        if drawn.get() != Some(scroll.offset()) {
+                            window.refresh();
+                            return log::info!(
+                                "app: snippet {} waits for its scroll",
+                                snippet.name
+                            );
+                        }
+                        if !inside(scroll.bounds(), key.bounds, window.scale_factor()) {
+                            scroll.scroll_to_item(first + index);
+                            window.refresh();
+                            return log::info!("app: snippet {} asks to scroll", snippet.name);
+                        }
+                    }
+                    let workspace = this.read(cx);
+                    let Some(session) = workspace.sessions.get(workspace.active) else {
+                        return log::warn!(
+                            "app: snippet {} has no session to type in",
+                            snippet.name
+                        );
+                    };
+                    let terminal = session.terminal().clone();
+                    log::info!("app: snippet {} from its button", snippet.name);
+                    let focus = gpui::Focusable::focus_handle(&terminal, cx);
+                    window.focus(&focus, cx);
+                    terminal.update(cx, |terminal, cx| terminal.typed(&snippet.text, cx));
+                })
+        };
+        snippets.into_iter().enumerate().map(button).collect()
     }
 
     /// The window's content with the palette over it while open, outside the workspace's key context, so its keys stay the palette's.
@@ -100,13 +163,28 @@ impl Workspace {
         crate::interface::dress(div(), cx)
             .relative()
             .size_full()
+            .on_action(
+                cx.listener(|this, _: &super::switch::SwitchSession, _, cx| {
+                    this.open_palette(Sessions, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &super::switch::OpenCommands, _, cx| {
+                this.open_palette(Commands, cx)
+            }))
             .child(root)
-            .children(self.commands_palette(cx))
+            .children(
+                self.commands_palette(cx)
+                    .map(|palette| self.palette.hold(Commands, palette)),
+            )
+            .children(
+                self.switcher(cx)
+                    .map(|switcher| self.palette.hold(Sessions, switcher)),
+            )
     }
 
     /// The palette while open: each command a press can run now, in its group with its keys.
     fn commands_palette(&self, cx: &mut Context<Self>) -> Option<CommandPalette> {
-        if !self.commands {
+        if self.palette.open != Some(super::switch::Palette::Commands) {
             return None;
         }
         let terminal = self.sessions.get(self.active)?.terminal().clone();
@@ -117,13 +195,14 @@ impl Workspace {
         let (closer, this) = (cx.entity(), cx.entity());
         let mut palette = CommandPalette::new("commands", move |_, cx| {
             closer.update(cx, |this, cx| {
-                this.commands = false;
-                cx.notify();
+                this.close_palette(super::switch::Palette::Commands, cx)
             })
         });
         for group in all.chunk_by(|a, b| a.group == b.group) {
             let rows = group
                 .iter()
+                // Its own opener cannot run while it is open.
+                .filter(|command| command.name != "open_commands")
                 .filter(|command| place(command, finding.is_some(), settings.is_some()).is_some())
                 .map(|command| {
                     let keys = command.keys(shortcuts, &all);
@@ -202,9 +281,40 @@ fn settings_window(cx: &App) -> Option<WindowHandle<SettingsWindow>> {
         .find_map(|window| window.downcast::<SettingsWindow>())
 }
 
+/// Whether `item` lies within `view`, edges in device pixels.
+fn inside(view: Bounds<Pixels>, item: Bounds<Pixels>, scale: f32) -> bool {
+    let edges = |bounds: Bounds<Pixels>| {
+        let device = |at: Pixels| (f32::from(at) * scale).round() as i32;
+        let (start, end) = (bounds.origin, bounds.bottom_right());
+        (
+            device(start.x),
+            device(start.y),
+            device(end.x),
+            device(end.y),
+        )
+    };
+    let ((left, top, right, bottom), (x, y, far_x, far_y)) = (edges(view), edges(item));
+    left <= x && top <= y && far_x <= right && far_y <= bottom
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui::{point, px, size};
+
     use super::*;
+
+    #[test]
+    fn a_button_whole_at_125_percent_is_inside() {
+        let at = |x: f32, width: f32| {
+            Bounds::new(point(px(x / 1.25), px(0.)), size(px(width / 1.25), px(20.)))
+        };
+        let view = at(0., 400.);
+        assert!(
+            inside(view, at(10., 71.), 1.25),
+            "whole, 10 and 71 device pixels"
+        );
+        assert!(!inside(view, at(380., 71.), 1.25), "cut at the right");
+    }
 
     #[test]
     fn each_command_runs_where_its_keys_would_and_only_there() {

@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub(super) mod profiles;
+pub(super) mod snippets;
 
 /// Each way Option types Alt, its key and name's key.
 const OPTIONS: [(OptionAsAlt, &str, &str); 4] = [
@@ -145,6 +146,12 @@ impl SettingsWindow {
             settings.session_menu,
             |settings, on| settings.session_menu = on,
         );
+        let middle = switch(
+            &this,
+            "middle_close",
+            settings.middle_close,
+            |settings, on| settings.middle_close = on,
+        );
         let files_menu = switch(&this, "files_menu", settings.files_menu, |settings, on| {
             settings.files_menu = on
         });
@@ -179,6 +186,11 @@ impl SettingsWindow {
                 SettingsRow::new(word("et.terminal.session_menu"))
                     .description(word("et.terminal.session_menu_hint"))
                     .control(menu),
+            )
+            .row(
+                SettingsRow::new(word("et.terminal.middle_close"))
+                    .description(word("et.terminal.middle_close_hint"))
+                    .control(middle),
             )
             .row(
                 SettingsRow::new(word("et.terminal.files_menu"))
@@ -217,12 +229,14 @@ impl SettingsWindow {
             .row(super::defterm::row(&cx.entity(), cx));
         let keys = self.shortcuts(cx);
         let profiles = self.profiles_section(cx);
+        let snippets = self.snippets_section(cx);
         div()
             .flex()
             .flex_col()
             .gap_6()
             .child(section)
             .child(profiles)
+            .child(snippets)
             .child(keys)
     }
 }

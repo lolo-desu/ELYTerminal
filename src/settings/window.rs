@@ -110,6 +110,7 @@ pub struct SettingsWindow {
     /// The empty picker that adds a fallback shows.
     adding: bool,
     profiles: Vec<terminal::profiles::Fields>,
+    snippets: Vec<terminal::snippets::Fields>,
     /// Whether the cursor preview shows, as it blinks.
     lit: bool,
     /// The worn custom theme the editor shows, its name and its chosen color.
@@ -163,6 +164,7 @@ impl SettingsWindow {
         ];
         let picture = picture::Fields::new(window, cx);
         let profiles = terminal::profiles::fields(window, cx);
+        let snippets = terminal::snippets::fields(window, cx);
         // Focus inside, so the window's keys find its context.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -185,6 +187,7 @@ impl SettingsWindow {
             fallbacks: Vec::new(),
             adding: false,
             profiles,
+            snippets,
             lit: true,
             editing: None,
             theme_name,
@@ -229,7 +232,7 @@ impl SettingsWindow {
         })
     }
 
-    /// Saves Browse's pick as typed; refuses one not in UTF-8.
+    /// Saves Browse's pick as typed; refuses one not in UTF-8 or holding a line break.
     pub(super) fn chosen(&mut self, field: &'static str, path: PathBuf, cx: &mut Context<Self>) {
         let (input, refused) = match field {
             "shell" => (self.shell.clone(), &mut self.refused),
@@ -246,6 +249,11 @@ impl SettingsWindow {
             *refused = Some(why.into());
             return cx.notify();
         };
+        if let Err(why) = crate::settings::one_line(field, text) {
+            log::error!("settings: {why}");
+            *refused = Some(why.to_string().into());
+            return cx.notify();
+        }
         input.update(cx, |input, cx| input.set_text(text, cx));
     }
 

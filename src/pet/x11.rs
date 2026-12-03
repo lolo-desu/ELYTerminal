@@ -54,13 +54,13 @@ impl Glue {
         self.put(main.scale_factor(), pane(main), at)
     }
 
-    /// The pointer's x on the screen, in points at `scale`.
-    pub fn pointer(&self, scale: f32) -> anyhow::Result<f32> {
+    /// The pointer's root x in pixels, and `scale`.
+    pub fn pointer(&self, scale: f32) -> anyhow::Result<(f32, f32)> {
         let reply = (self.connection)
             .query_pointer(self.pet)?
             .reply()
             .context("pet: the pointer's place")?;
-        Ok(f32::from(reply.root_x) / scale)
+        Ok((f32::from(reply.root_x), scale))
     }
 
     /// Places her at `scale` on an edge of `pane`, in the main window's points.
@@ -86,7 +86,7 @@ impl Glue {
             Edge::Bottom => pane.bottom(),
         });
         let aux = ConfigureWindowAux::new()
-            .x(across(pane.origin.x + px(left(pane.size.width, at))))
+            .x(across(pane.origin.x + px(left(pane, edge, at))))
             .y(bottom - ((HEAD + ROOM) * scale).round() as i32)
             .sibling(frame)
             .stack_mode(StackMode::ABOVE);
@@ -289,7 +289,7 @@ mod tests {
             .expect("her place");
         let tall = ((HEAD + ROOM) * 2.0).round() as i32;
         let stands = (
-            100 + ((10.0 + left(px(380.), 140.0)) * 2.0).round() as i32,
+            100 + ((10.0 + left(pane, Edge::Top, 140.0)) * 2.0).round() as i32,
             440 - tall,
         );
         assert_eq!(

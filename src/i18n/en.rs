@@ -69,6 +69,15 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("et.profile.folder", "Folder; empty keeps Start in"),
     ("et.profile.add", "Add profile"),
     ("et.profile.new", "Profile {number}"),
+    ("et.snippets", "Snippets"),
+    (
+        "et.snippets_hint",
+        "Buttons at the bottom of the sessions column that type their text and Enter into the focused pane",
+    ),
+    ("et.snippet.name", "Name"),
+    ("et.snippet.text", "Text to type; Enter follows"),
+    ("et.snippet.add", "Add snippet"),
+    ("et.snippet.new", "Snippet {number}"),
     ("et.appearance.cancel", "Cancel"),
     ("et.appearance.add_fallback", "Add fallback"),
     ("et.appearance.size", "Size"),
@@ -93,6 +102,21 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("et.backdrop.mica_alt", "Mica Alt"),
     ("et.appearance.padding_x", "Horizontal padding"),
     ("et.appearance.padding_y", "Vertical padding"),
+    (
+        "et.appearance.extend_padding_background",
+        "Extend background to edges",
+    ),
+    (
+        "et.appearance.extend_padding_background_hint",
+        "Carries a background color in the last column to the right edge, and the last row's to the bottom edge when every cell has one and the row holds no prompt or powerline glyph",
+    ),
+    ("et.appearance.cells", "Initial size in cells"),
+    (
+        "et.appearance.cells_hint",
+        "Applies at the next start, instead of the size the window was left at",
+    ),
+    ("et.appearance.columns", "Columns"),
+    ("et.appearance.rows", "Rows"),
     ("et.appearance.image", "Background image"),
     (
         "et.appearance.image_hint",
@@ -226,6 +250,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "et.terminal.session_menu_hint",
         "A right press duplicates the row or closes it",
     ),
+    ("et.terminal.middle_close", "Close session on middle press"),
+    (
+        "et.terminal.middle_close_hint",
+        "A middle press on a row closes it",
+    ),
     ("et.terminal.files_menu", "Files menu"),
     (
         "et.terminal.files_menu_hint",
@@ -308,6 +337,8 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("et.keys.sessions", "Sessions"),
     ("et.keys.next_session", "Next session"),
     ("et.keys.previous_session", "Previous session"),
+    ("et.keys.switch_session", "Switch session"),
+    ("et.keys.open_commands", "Open commands"),
     ("et.keys.split_right", "Split right"),
     ("et.keys.split_down", "Split down"),
     ("et.keys.next_pane", "Next pane"),

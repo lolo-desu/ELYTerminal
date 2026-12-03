@@ -116,6 +116,8 @@ pub struct TerminalView {
     /// Its window is active.
     pub(super) active: bool,
     cell: (u16, u16),
+    /// The columns and rows its layouts size the window to, while it settles.
+    pub(super) opening: Option<super::cells::Opening>,
     /// Focused in an active window, as the program last heard.
     focused: bool,
     blinking: bool,
@@ -193,6 +195,7 @@ impl TerminalView {
             front: true,
             active: false,
             cell: (8, 16),
+            opening: None,
             focused: false,
             blinking: false,
             shown: true,
@@ -223,6 +226,11 @@ impl TerminalView {
     /// Starts a glide and cursor trail from where the cursor is drawn when its cell changes.
     fn follow(&mut self, target: Option<(usize, usize)>, smooth: bool) {
         self.trail.follow(target, smooth);
+    }
+
+    /// Its layouts grow or shrink the window until it holds `cells`.
+    pub fn open_at(&mut self, cells: (u16, u16), cx: &mut Context<Self>) {
+        self.opening = Some(super::cells::Opening::arm(cells, cx));
     }
 
     /// What programs in this terminal say they are doing.
@@ -438,6 +446,7 @@ impl Render for TerminalView {
             .relative()
             .size_full()
             .child(root)
+            .child(scrollbar::watch(cx.entity_id()))
             .children(scrollbar::bar(span, window, cx))
             .child(canvas(
                 |_, _, _| {},

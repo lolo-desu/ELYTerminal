@@ -9,7 +9,7 @@ use objc::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{Edge, edge, left};
+use super::{Edge, edge, left, pane};
 
 /// AppKit's `NSWindowAbove`.
 const ABOVE: isize = 1;
@@ -65,7 +65,7 @@ impl Glue {
     }
 
     /// Stands her on the main window's top edge while her box fits under the top of its screen's visible frame, else on its bottom edge, `at` in as far as its width allows, and gives the edge.
-    pub fn place(&self, _: &Window, at: f32) -> anyhow::Result<Edge> {
+    pub fn place(&self, main: &Window, at: f32) -> anyhow::Result<Edge> {
         unsafe {
             let frame: Rect = msg_send![self.main, frame];
             let screen: *mut Object = msg_send![self.main, screen];
@@ -74,7 +74,7 @@ impl Glue {
             let top = frame.origin.y + frame.height;
             let edge = edge((visible.origin.y + visible.height - top) as f32);
             let at = Point {
-                x: frame.origin.x + f64::from(left(gpui::px(frame.width as f32), at)),
+                x: frame.origin.x + f64::from(left(pane(main), edge, at)),
                 y: match edge {
                     Edge::Top => top,
                     Edge::Bottom => frame.origin.y,
@@ -85,10 +85,10 @@ impl Glue {
         }
     }
 
-    /// The pointer's x on the screen, in points.
-    pub fn pointer(&self, _: f32) -> anyhow::Result<f32> {
+    /// The pointer's screen x in points, at scale 1.
+    pub fn pointer(&self, _: f32) -> anyhow::Result<(f32, f32)> {
         let at: Point = unsafe { msg_send![class!(NSEvent), mouseLocation] };
-        Ok(at.x as f32)
+        Ok((at.x as f32, 1.0))
     }
 }
 

@@ -225,7 +225,51 @@ impl SettingsWindow {
                     |settings, padding| settings.padding_y = padding,
                     cx,
                 )),
+            )
+            .row(
+                SettingsRow::new(word("et.appearance.extend_padding_background"))
+                    .description(word("et.appearance.extend_padding_background_hint"))
+                    .control(switch(
+                        &this,
+                        "extend_padding_background",
+                        settings.extend_padding_background,
+                        |settings, on| settings.extend_padding_background = on,
+                    )),
             );
+        let cells = settings.window_columns != 0;
+        let mut background = background.row(
+            SettingsRow::new(word("et.appearance.cells"))
+                .description(word("et.appearance.cells_hint"))
+                .control(switch(&this, "window_columns", cells, |settings, on| {
+                    (settings.window_columns, settings.window_rows) =
+                        if on { (80, 24) } else { (0, 0) };
+                })),
+        );
+        if cells {
+            let span =
+                |range: &RangeInclusive<u16>| f32::from(*range.start())..=f32::from(*range.end());
+            background = background
+                .row(
+                    SettingsRow::new(word("et.appearance.columns")).control(self.number(
+                        "window_columns",
+                        f32::from(settings.window_columns),
+                        &span(&crate::settings::COLUMNS),
+                        (1.0, 0),
+                        |settings, columns| settings.window_columns = columns as u16,
+                        cx,
+                    )),
+                )
+                .row(
+                    SettingsRow::new(word("et.appearance.rows")).control(self.number(
+                        "window_rows",
+                        f32::from(settings.window_rows),
+                        &span(&crate::settings::ROWS),
+                        (1.0, 0),
+                        |settings, rows| settings.window_rows = rows as u16,
+                        cx,
+                    )),
+                );
+        }
         div()
             .flex()
             .flex_col()

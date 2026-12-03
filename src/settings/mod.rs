@@ -2,6 +2,7 @@ mod color;
 mod mask;
 mod picture;
 mod profiles;
+mod snippets;
 mod store;
 pub mod window;
 
@@ -19,6 +20,7 @@ pub use color::color;
 pub use mask::Mask;
 pub use picture::{PictureAxis, PictureLength, PicturePosition, PictureRepeat, PictureSize};
 pub use profiles::{Profile, command_line, words};
+pub use snippets::Snippet;
 pub use store::{SettingsStore, load, save};
 
 /// Where new sessions start: home, the shown folder, `start_folder`.
@@ -128,6 +130,8 @@ pub struct Settings {
     pub shortcuts: crate::keymap::Shortcuts,
     /// The commands whose buttons stand at the sessions column's foot, by name.
     pub pinned: Vec<String>,
+    /// Texts whose buttons follow the pinned commands.
+    pub snippets: Vec<Snippet>,
     pub theme: String,
     /// The theme while the system is dark; none keeps `theme`.
     pub dark_theme: Option<String>,
@@ -185,6 +189,8 @@ pub struct Settings {
     pub backdrop: Backdrop,
     pub padding_x: f32,
     pub padding_y: f32,
+    /// Whether edge cells' grounds carry past whole cells.
+    pub extend_padding_background: bool,
     pub scrollback: u32,
     pub option_as_alt: OptionAsAlt,
     /// Option and Command edit text by word and line, as macOS's text does.
@@ -213,6 +219,8 @@ pub struct Settings {
     pub drag_sessions: bool,
     /// A right press on a session's row opens its menu.
     pub session_menu: bool,
+    /// A middle press on a session's row closes it.
+    pub middle_close: bool,
     /// A right press on a Files name opens its menu.
     pub files_menu: bool,
     pub show_panel: bool,
@@ -223,6 +231,9 @@ pub struct Settings {
     /// The main window's size, unmaximized, in pixels.
     pub window_width: f32,
     pub window_height: f32,
+    /// The shown pane's columns and rows the main window opens at; 0 for none.
+    pub window_columns: u16,
+    pub window_rows: u16,
     /// Where the main window was left.
     pub window_place: Option<Place>,
 }
@@ -248,6 +259,7 @@ impl Default for Settings {
             profiles: Vec::new(),
             shortcuts: crate::keymap::Shortcuts::new(),
             pinned: Vec::new(),
+            snippets: Vec::new(),
             theme: themes::default_id().into(),
             dark_theme: None,
             custom_themes: Vec::new(),
@@ -282,6 +294,7 @@ impl Default for Settings {
             backdrop: Backdrop::Acrylic,
             padding_x: 10.0,
             padding_y: 8.0,
+            extend_padding_background: true,
             scrollback: 10_000,
             option_as_alt: OptionAsAlt::Off,
             natural_text_editing: cfg!(target_os = "macos"),
@@ -298,6 +311,7 @@ impl Default for Settings {
             show_sessions: true,
             drag_sessions: true,
             session_menu: true,
+            middle_close: true,
             files_menu: false,
             show_panel: true,
             panel: PanelTab::Git,
@@ -305,6 +319,8 @@ impl Default for Settings {
             panel_width: 240.0,
             window_width: 1200.0,
             window_height: 760.0,
+            window_columns: 0,
+            window_rows: 0,
             window_place: None,
         }
     }
@@ -326,6 +342,7 @@ pub const GRADIENT_ANGLE: RangeInclusive<f32> = 0.0..=360.0;
 impl Settings {
     /// Every value inside its range, every theme built in; the error names the field.
     pub fn validate(&self) -> anyhow::Result<()> {
+        lines::check(self)?;
         within("interface_size", self.interface_size, &INTERFACE_SIZE)?;
         crate::keymap::check(&self.shortcuts)?;
         crate::keymap::check_pinned(&self.pinned)?;
@@ -354,6 +371,7 @@ impl Settings {
         within("panel_width", self.panel_width, &COLUMN)?;
         within("window_width", self.window_width, &WINDOW)?;
         within("window_height", self.window_height, &WINDOW)?;
+        cells::check((self.window_columns, self.window_rows))?;
         within("ely_left", self.ely_left, &ELY_LEFT)?;
         if let Some(place) = &self.window_place {
             anyhow::ensure!(!place.display.is_empty(), "window_place names no display");
@@ -406,6 +424,7 @@ impl Settings {
                 profile.name
             );
         }
+        snippets::check(&self.snippets)?;
         anyhow::ensure!(
             self.start_in != StartIn::Folder || !self.start_folder.is_empty(),
             "start_in is folder, but start_folder names none"
@@ -456,8 +475,12 @@ fn within<T: PartialOrd + std::fmt::Display>(
     Ok(())
 }
 
+mod cells;
+mod lines;
 mod program;
 
+pub use cells::{COLUMNS, ROWS};
+pub use lines::{COMMAND_ROWS, flat, one_line};
 #[cfg(windows)]
 pub use program::{alias, console};
 #[cfg(test)]

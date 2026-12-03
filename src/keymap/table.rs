@@ -82,6 +82,14 @@ pub fn commands() -> Vec<Command> {
             vec!["ctrl-shift-tab"],
             Box::new(PreviousSession),
         ),
+        command(
+            "switch_session",
+            sessions,
+            "et.keys.switch_session",
+            main,
+            on(&["cmd-p"], &["ctrl-shift-s"]),
+            Box::new(workspace::switch::SwitchSession),
+        ),
     ];
     all.extend((0..PLACES).map(|place| Command {
         number: Some(place + 1),
@@ -252,6 +260,14 @@ pub fn commands() -> Vec<Command> {
             None,
             on(&["cmd-0"], &["ctrl-0"]),
             Box::new(ResetSize),
+        ),
+        command(
+            "open_commands",
+            app,
+            "et.keys.open_commands",
+            main,
+            on(&["cmd-shift-p"], &["ctrl-shift-space"]),
+            Box::new(workspace::switch::OpenCommands),
         ),
         command(
             "settings",

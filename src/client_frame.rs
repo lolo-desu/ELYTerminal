@@ -6,7 +6,9 @@ use gpui::{
 };
 
 /// Transparent outer margin reserved for client-drawn shadows and resize handles.
-const INSET: Pixels = px(20.0);
+/// Large enough (> 2.5 * blur + y-offset) that the soft shadow decays smoothly to zero
+/// with no visible hard cutoff line at the window surface boundary.
+const INSET: Pixels = px(28.0);
 
 /// Outer resize grab zone hugging each untiled edge inside the transparent shadow margin.
 const GRAB: Pixels = px(12.0);
@@ -52,20 +54,20 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
     }
 }
 
-/// Soft drop shadow sized to decay to zero inside `INSET` without surface-edge clipping.
+/// Soft drop shadow sized to decay completely to zero inside `INSET` without surface-edge clipping.
 fn soft_shadow(shadow: Hsla) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: shadow.alpha(0.32),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(12.),
+            color: shadow.alpha(0.24),
+            offset: point(px(0.), px(3.)),
+            blur_radius: px(10.),
             spread_radius: px(0.),
             inset: false,
         },
         BoxShadow {
-            color: shadow.alpha(0.16),
+            color: shadow.alpha(0.14),
             offset: point(px(0.), px(1.)),
-            blur_radius: px(4.),
+            blur_radius: px(3.),
             spread_radius: px(0.),
             inset: false,
         },

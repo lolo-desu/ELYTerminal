@@ -60,6 +60,15 @@ pub struct PaneRect {
     pub height: usize,
 }
 
+/// Scrollbar metrics of herdr's focused pane from `session.snapshot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HerdrScroll {
+    pub pane_id: String,
+    pub offset_from_bottom: usize,
+    pub max_offset_from_bottom: usize,
+    pub viewport_rows: usize,
+}
+
 /// Live herdr snapshot used by the left sidebar and terminal cropping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HerdrState {
@@ -71,6 +80,7 @@ pub struct HerdrState {
     pub tabs: Vec<HerdrTab>,
     pub workspaces: Vec<HerdrWorkspace>,
     pub pane_rects: Vec<PaneRect>,
+    pub focused_scroll: Option<HerdrScroll>,
     pub bar: TabBarMode,
 }
 
@@ -168,6 +178,16 @@ struct TabRow {
 }
 
 #[derive(Deserialize)]
+struct PaneScrollRow {
+    #[serde(default)]
+    offset_from_bottom: usize,
+    #[serde(default)]
+    max_offset_from_bottom: usize,
+    #[serde(default)]
+    viewport_rows: usize,
+}
+
+#[derive(Deserialize)]
 struct PaneRow {
     pane_id: String,
     #[serde(default)]
@@ -178,6 +198,7 @@ struct PaneRow {
     focused: bool,
     terminal_title: Option<String>,
     terminal_title_stripped: Option<String>,
+    scroll: Option<PaneScrollRow>,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +302,17 @@ pub fn focus_workspace(socket: &Path, workspace_id: &str) -> anyhow::Result<()> 
         socket,
         "workspace.focus",
         json!({ "workspace_id": workspace_id }),
+    )
+}
+
+pub fn scroll_pane(socket: &Path, pane_id: &str, offset_from_bottom: usize) -> anyhow::Result<()> {
+    call(
+        socket,
+        "pane.scroll",
+        json!({
+            "pane_id": pane_id,
+            "offset_from_bottom": offset_from_bottom,
+        }),
     )
 }
 
@@ -410,6 +442,24 @@ pub fn parse_full(socket: &Path, reply: &str, bar: TabBarMode) -> anyhow::Result
         })
         .collect();
     let records = records(session.agents);
+    let focused_scroll = session
+        .panes
+        .iter()
+        .find(|pane| {
+            session
+                .focused_pane_id
+                .as_deref()
+                .map_or(pane.focused, |id| pane.pane_id == id)
+        })
+        .and_then(|pane| {
+            let s = pane.scroll.as_ref()?;
+            Some(HerdrScroll {
+                pane_id: pane.pane_id.clone(),
+                offset_from_bottom: s.offset_from_bottom,
+                max_offset_from_bottom: s.max_offset_from_bottom,
+                viewport_rows: s.viewport_rows.max(1),
+            })
+        });
     let focused_pane = match session.focused_pane_id.as_ref() {
         Some(id) => {
             let pane = session
@@ -466,6 +516,7 @@ pub fn parse_full(socket: &Path, reply: &str, bar: TabBarMode) -> anyhow::Result
         tabs,
         workspaces,
         pane_rects,
+        focused_scroll,
         bar,
     };
     Ok((focused_pane, records, state))

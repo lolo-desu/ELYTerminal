@@ -79,6 +79,35 @@ impl TerminalView {
         {
             self.scroll.note_intent();
         }
+        if self.herdr && action == Action::Press {
+            let is_pure_modifier = matches!(
+                event.keystroke.key.as_str(),
+                "control" | "shift" | "alt" | "super" | "meta" | "capslock"
+            );
+            if !self.herdr_prefix_active && self.herdr_prefix_key.matches(&event.keystroke) {
+                self.herdr_prefix_active = true;
+                self.herdr_prefix_timer = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(4))
+                        .await;
+                    let _ = view.update(cx, |this, cx| {
+                        if this.herdr_prefix_active {
+                            this.herdr_prefix_active = false;
+                            this.herdr_prefix_timer = None;
+                            cx.emit(super::view::TerminalEvent::Herdr);
+                            cx.notify();
+                        }
+                    });
+                }));
+                cx.emit(super::view::TerminalEvent::Herdr);
+                cx.notify();
+            } else if self.herdr_prefix_active && !is_pure_modifier {
+                self.herdr_prefix_active = false;
+                self.herdr_prefix_timer = None;
+                cx.emit(super::view::TerminalEvent::Herdr);
+                cx.notify();
+            }
+        }
         let went = self.send(&event.keystroke, action, facts, prior, cx);
         self.held.insert(id, went.unwrap_or(Went::Bytes));
         if went.is_some() {

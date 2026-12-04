@@ -90,6 +90,9 @@ pub struct TerminalView {
     pub(super) herdr_state: Option<super::HerdrState>,
     pub(super) herdr_ssh: Option<Vec<String>>,
     pub(super) herdr_tab_hidden: bool,
+    pub(super) herdr_prefix_key: super::herdr::PrefixKey,
+    pub(super) herdr_prefix_active: bool,
+    pub(super) herdr_prefix_timer: Option<Task<()>>,
     pub(super) herdr_wake: mpsc::UnboundedSender<()>,
     /// Keys whose press this terminal saw, so their releases may go out, each with how its press went.
     pub(super) held: HashMap<Held, Went>,
@@ -182,6 +185,9 @@ impl TerminalView {
             herdr_state: None,
             herdr_ssh: None,
             herdr_tab_hidden: false,
+            herdr_prefix_key: super::herdr::prefix_key(None),
+            herdr_prefix_active: false,
+            herdr_prefix_timer: None,
             herdr_wake,
             held: HashMap::new(),
             finder: None,
@@ -256,6 +262,10 @@ impl TerminalView {
             // Shown again, the cursor starts where it stands.
             self.trail.reset();
             self.scroll.reset();
+            if self.herdr_prefix_active {
+                self.herdr_prefix_active = false;
+                self.herdr_prefix_timer = None;
+            }
         }
         self.front = front;
     }
@@ -353,7 +363,19 @@ impl Render for TerminalView {
             })
         });
         let blinks = term.cursor_style().blinking;
-        let span = Span::of(&term);
+        let span = self
+            .herdr_state
+            .as_ref()
+            .and_then(|s| s.focused_scroll.as_ref())
+            .filter(|s| s.max_offset_from_bottom > 0)
+            .map(|s| {
+                Span::from_parts(
+                    s.max_offset_from_bottom,
+                    s.viewport_rows,
+                    s.offset_from_bottom,
+                )
+            })
+            .unwrap_or_else(|| Span::of(&term));
         let offset = term.grid().display_offset();
         drop(term);
         if offset != self.offset {

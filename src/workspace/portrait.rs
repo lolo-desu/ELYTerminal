@@ -52,7 +52,7 @@ impl Workspace {
                 workspace.update(cx, |this, cx| this.on_new_session(window, cx))
             });
         ShellColumn::new("terminal")
-            .title(self.title().to_string())
+            .title(self.display_title(cx))
             .title_menu(rename::header(&cx.entity(), cx))
             .leading(self.commands_button(cx))
             .action(new_btn)

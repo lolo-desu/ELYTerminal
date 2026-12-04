@@ -33,6 +33,32 @@ pub(super) struct Dragged {
 impl Workspace {
     /// Column `side`, as wide as it was dragged or saved.
     pub(super) fn side_column(&self, side: Side, cx: &Context<Self>) -> ShellColumn {
+        let (id, width, least) = self.side_column_spec(side, cx);
+        let workspace = cx.entity();
+        ShellColumn::new(id).resizable(
+            px(width),
+            px(least),
+            px(*COLUMN.end()),
+            move |width, _, cx| workspace.update(cx, |this, cx| this.drag(side, width, cx)),
+        )
+    }
+
+    /// Column `side`, smoothly animating its width by `frac` in `0.0..=1.0`,
+    /// switching back to a user-resizable column once fully settled at `1.0`.
+    pub(super) fn side_column_animated(
+        &self,
+        side: Side,
+        frac: f32,
+        cx: &Context<Self>,
+    ) -> ShellColumn {
+        if frac >= 0.999 {
+            return self.side_column(side, cx);
+        }
+        let (id, width, _) = self.side_column_spec(side, cx);
+        ShellColumn::new(id).width(px((width * frac).max(1.0)))
+    }
+
+    fn side_column_spec(&self, side: Side, cx: &Context<Self>) -> (&'static str, f32, f32) {
         let settings = SettingsStore::get(cx);
         let (id, dragged, saved) = match side {
             Side::Sessions => ("sessions", self.dragged.sessions, settings.sessions_width),
@@ -43,13 +69,7 @@ impl Workspace {
             Side::Sessions if cfg!(target_os = "macos") => SESSIONS_LEAST_MACOS,
             _ => *COLUMN.start(),
         };
-        let workspace = cx.entity();
-        ShellColumn::new(id).resizable(
-            px(dragged.unwrap_or(saved).max(least)),
-            px(least),
-            px(*COLUMN.end()),
-            move |width, _, cx| workspace.update(cx, |this, cx| this.drag(side, width, cx)),
-        )
+        (id, dragged.unwrap_or(saved).max(least), least)
     }
 
     /// Shows `width` at once and saves it once the drag rests.

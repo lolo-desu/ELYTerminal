@@ -86,7 +86,7 @@ impl TerminalView {
     }
 
     /// The clipboard's text, bracketed if asked; under 5522, its types.
-    pub(in crate::term) fn paste(&mut self, cx: &mut Context<Self>) {
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
         if self.pty.term.lock().mode().contains(TermMode::PASTE_EVENTS) {
             return self.paste_event(cx);
         }

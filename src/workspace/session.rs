@@ -6,9 +6,12 @@ use ely_gpui_component::{
     i18n::text,
     primitives::IconName,
     shell::ShellColumn,
-    theme::ControlSize,
+    theme::{ActiveTheme, ControlSize},
 };
-use gpui::{Context, EntityId, ParentElement as _, Styled as _, Window, div};
+use gpui::{
+    Context, EntityId, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Window, div,
+};
 
 use super::{Side, Workspace};
 use crate::{
@@ -255,6 +258,7 @@ impl Workspace {
     pub(super) fn sessions_column(
         &self,
         left: IconButton,
+        frac: f32,
         now: Instant,
         cx: &mut Context<Self>,
     ) -> ShellColumn {
@@ -279,12 +283,34 @@ impl Workspace {
                 workspace.update(cx, |this, cx| this.on_new_session(window, cx))
             });
         let column = self
-            .side_column(Side::Sessions, cx)
+            .side_column_animated(Side::Sessions, frac, cx)
             .leading(left)
             .action(new)
             .action(crate::profiles::button(&cx.entity(), &self.found, cx));
-        column
-            .child(div().flex_1().min_h_0().child(self.with_pinned(list, cx)))
-            .child(self.left_files_drawer(cx))
+        let rows = div()
+            .id("sessions")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .child(list);
+        let prefix_active = self.herdr_prefix_active(cx);
+        column.child(
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_hidden()
+                .child(rows)
+                .child(self.left_files_drawer(cx))
+                .children(prefix_active.then(|| self.herdr_prefix_hints(cx)))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .h(gpui::px(1.))
+                        .bg(cx.theme().colors.border),
+                )
+                .child(self.foot(cx)),
+        )
     }
 }

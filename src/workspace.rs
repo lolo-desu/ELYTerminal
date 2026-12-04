@@ -98,6 +98,11 @@ pub struct Workspace {
     found: Vec<crate::profiles::Found>,
     choosing_folder: bool,
     files_open: bool,
+    files_anim: panel::PanelAnim,
+    files_drawer_height: f32,
+    files_resizing: Option<(f32, f32)>,
+    sessions_anim: panel::PanelAnim,
+    git_anim: panel::PanelAnim,
     bottom_open: bool,
     bottom_tab: portrait::BottomTab,
     git_was_repo: bool,
@@ -168,6 +173,14 @@ impl Workspace {
             found: crate::profiles::detected(),
             choosing_folder: false,
             files_open: false,
+            files_anim: panel::PanelAnim::new(false, std::time::Duration::from_millis(200)),
+            files_drawer_height: panel::DRAWER_DEFAULT_HEIGHT,
+            files_resizing: None,
+            sessions_anim: panel::PanelAnim::new(
+                SettingsStore::get(cx).show_sessions,
+                std::time::Duration::from_millis(220),
+            ),
+            git_anim: panel::PanelAnim::new(false, std::time::Duration::from_millis(220)),
             bottom_open: true,
             bottom_tab: portrait::BottomTab::Tabs,
             git_was_repo: false,
@@ -180,7 +193,11 @@ impl Workspace {
             herdr_renaming: None,
             kept: restore::Kept::at_quit(cx),
             _settings: cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
-                this.background.follow(window, SettingsStore::get(cx));
+                let settings = SettingsStore::get(cx);
+                this.background.follow(window, settings);
+                let show = settings.show_sessions;
+                let task = panel::drive_anim(cx, |this, now| this.sessions_anim.tick(now));
+                this.sessions_anim.set_target(show, |_| task);
                 cx.notify();
             }),
             _acted: acted,
@@ -329,6 +346,47 @@ impl Workspace {
         self.sessions.get(self.active).map_or(TITLE, Session::named)
     }
 
+    /// Full title shown in the terminal header and window titlebar:
+    /// `<session/AGY name or current folder> | <本机 or SSH IP/host>`.
+    pub(super) fn display_title(&self, cx: &gpui::App) -> String {
+        let Some(session) = self.sessions.get(self.active) else {
+            return TITLE.to_string();
+        };
+        let pane = session.pane();
+        let focused_tab = self
+            .herdr_state(cx)
+            .and_then(|state| state.tabs.into_iter().find(|t| t.focused));
+
+        let host: String = focused_tab
+            .as_ref()
+            .and_then(|tab| tab.ssh_host.clone())
+            .or_else(|| pane.there.as_ref().map(|(h, _)| h.clone()))
+            .unwrap_or_else(|| text(cx, "et.herdr.local", &[]).to_string());
+
+        let folder = match &pane.there {
+            Some((_, path)) => path.display().to_string(),
+            None => crate::sessions::shown(&pane.folder, dirs::home_dir().as_deref()),
+        };
+
+        let primary: String = focused_tab
+            .and_then(|tab| {
+                tab.agent_title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        tab.custom_label
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+            })
+            .or_else(|| (!session.name.is_empty()).then(|| session.name.clone()))
+            .unwrap_or(folder);
+
+        format!("{primary} | {host}")
+    }
+
     fn retitle(&self, window: &mut Window) {
         let title = self.title();
         if window.window_title() != title {
@@ -345,6 +403,10 @@ impl Render for Workspace {
         let now = Instant::now();
         self.tick(now, cx);
         self.keep(cx);
+        let display_title = self.display_title(cx);
+        if window.window_title() != display_title {
+            window.set_window_title(&display_title);
+        }
         let settings = SettingsStore::get(cx).clone();
         let base = cx.theme().colors.bg;
         let workspace = cx.entity();
@@ -370,6 +432,10 @@ impl Render for Workspace {
             .update(cx, |files, _| files.set_visible_quiet(want_files));
         let git_available = self.git_available(cx);
         let git_shown = !portrait && self.git_shown(cx);
+        {
+            let task = panel::drive_anim(cx, |this, now| this.git_anim.tick(now));
+            self.git_anim.set_target(git_shown, |_| task);
+        }
         let end = toggles::end_controls(&workspace, !portrait && git_available, git_shown, cx);
         let this = cx.entity();
         let mut shell = ColumnShell::new("workspace")
@@ -393,7 +459,7 @@ impl Render for Workspace {
             shell = shell.column(self.portrait_column(shown, end, git_available, now, window, cx));
         } else {
             let mut terminal = ShellColumn::new("terminal")
-                .title(self.title().to_string())
+                .title(display_title)
                 .title_menu(rename::header(&cx.entity(), cx))
                 .child(
                     div()
@@ -402,22 +468,25 @@ impl Render for Workspace {
                         .children(shown)
                         .child(wallpaper::ruler()),
                 );
-            if settings.show_sessions {
-                shell = shell.column(self.sessions_column(left, now, cx));
+            let sessions_frac = self.sessions_anim.value();
+            if sessions_frac > 0.001 {
+                shell = shell.column(self.sessions_column(left, sessions_frac, now, cx));
             } else {
                 terminal = terminal.leading(left);
             }
-            if git_shown {
+            let git_frac = self.git_anim.value();
+            if git_frac > 0.001 {
                 // Git's list draws every row, so terminal output must not redraw it.
                 let fill = || StyleRefinement::default().size_full();
                 shell = shell.column(terminal).column(
-                    self.side_column(Side::Panel, cx)
+                    self.side_column_animated(Side::Panel, git_frac, cx)
                         .title(text(cx, "et.panel.git", &[]))
                         .action(end)
                         .child(
                             div()
                                 .flex_1()
                                 .min_h_0()
+                                .overflow_hidden()
                                 .p_2()
                                 .child(self.git.clone().cached(fill())),
                         ),
@@ -485,6 +554,12 @@ impl Render for Workspace {
                                 .size_full()
                                 .children(wallpaper::paint(&settings, base, window, cx))
                                 .child(shell)
+                                .child(gpui::canvas(
+                                    |_, _, _| {},
+                                    move |_, _, window, cx| {
+                                        panel::follow_files_resize(&workspace, window, cx)
+                                    },
+                                ))
                                 .children(self.leave_prompt(cx)),
                         ),
                     ),

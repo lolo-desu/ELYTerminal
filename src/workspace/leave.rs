@@ -3,10 +3,12 @@
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     i18n::text,
-    overlays::{Close, Dialog},
-    theme::{ActiveTheme, TextSize},
+    theme::{ActiveTheme, Radius, TextSize},
 };
-use gpui::{App, Context, ParentElement, Styled, Window, div};
+use gpui::{
+    AnyElement, App, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, point, px,
+};
 
 use super::Workspace;
 use crate::{sessions::plain, settings::SettingsStore};
@@ -92,8 +94,9 @@ impl Workspace {
         }
     }
 
-    /// The question while a close waits for the user's word.
-    pub(super) fn leave_prompt(&self, cx: &Context<Self>) -> Option<Dialog> {
+    /// The leave prompt, clipped strictly inside `ClientFrame`'s rounded window bounds
+    /// so its backdrop never bleeds into the transparent shadow inset.
+    pub(super) fn leave_prompt(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (leave, running) = self.leaving.clone()?;
         let this = cx.entity();
         let settle = move |go: bool| {
@@ -115,46 +118,93 @@ impl Workspace {
             }
         };
         let theme = cx.theme();
+        let colors = &theme.colors;
         let list = div()
+            .id("leave-running-list")
             .flex()
             .flex_col()
+            .gap_0p5()
+            .max_h(px(240.0))
+            .overflow_y_scroll()
             .text_size(theme.text_size(TextSize::Sm))
-            .text_color(theme.colors.fg)
+            .text_color(colors.fg)
             .children(running.iter().map(|line| div().child(plain(line))));
-        let button = |id: &'static str, key: &str, go, variant| {
-            let label = text(cx, key, &[]);
-            let pick = settle(go);
-            move |close: Close| {
-                Button::new(id, label)
-                    .variant(variant)
-                    .on_click(move |_, window, cx| {
-                        pick(window, cx);
-                        close(window, cx);
-                    })
-            }
-        };
-        let closed = settle(false);
+        let cancel_click = settle(false);
+        let go_click = settle(true);
+        let backdrop_click = settle(false);
         let count = running.len().to_string();
-        Some(
-            Dialog::new(
-                "leave-guard",
-                text(cx, "et.leave.title", &[("count", &count)]),
-                move |window, cx| closed(window, cx),
+        let card = div()
+            .id("leave-guard-card")
+            .w(px(380.0))
+            .max_w(gpui::relative(0.9))
+            .p_5()
+            .rounded(theme.radius(Radius::Lg))
+            .bg(colors.surface)
+            .border_1()
+            .border_color(colors.border_strong)
+            .shadow(vec![BoxShadow {
+                color: colors.shadow.alpha(0.35),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(24.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(theme.text_size(TextSize::Lg))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.fg)
+                            .child(text(cx, "et.leave.title", &[("count", &count)])),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.text_size(TextSize::Sm))
+                            .text_color(colors.fg_muted)
+                            .child(text(cx, "et.leave.detail", &[])),
+                    ),
             )
-            .detail(text(cx, "et.leave.detail", &[]))
             .child(list)
-            .action(button(
-                "leave-cancel",
-                "et.leave.cancel",
-                false,
-                ButtonVariant::Secondary,
-            ))
-            .action(button(
-                "leave-go",
-                "et.leave.go",
-                true,
-                ButtonVariant::Primary,
-            )),
-        )
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("leave-cancel", text(cx, "et.leave.cancel", &[]))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(move |_, window, cx| cancel_click(window, cx)),
+                    )
+                    .child(
+                        Button::new("leave-go", text(cx, "et.leave.go", &[]))
+                            .variant(ButtonVariant::Primary)
+                            .on_click(move |_, window, cx| go_click(window, cx)),
+                    ),
+            );
+        let overlay = div()
+            .id("leave-guard")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(colors.shadow.alpha(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                backdrop_click(window, cx);
+            })
+            .child(card);
+        Some(overlay.into_any_element())
     }
 }

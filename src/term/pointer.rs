@@ -429,6 +429,9 @@ impl TerminalView {
             return;
         }
         self.scroll.note_intent();
+        if self.herdr {
+            self.refresh_herdr();
+        }
         let shift = if event.modifiers.shift {
             " with Shift"
         } else {

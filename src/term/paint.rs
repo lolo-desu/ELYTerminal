@@ -170,11 +170,10 @@ pub fn grid(
                         origin.x + cell.width * band.col_end as f32
                     };
                     let clip_top = origin.y + cell.height * band.band_top as f32;
-                    let clip_bottom = if band.band_bottom >= frame.rows.len() {
-                        bounds.bottom().max(origin.y + cell.height * band.band_bottom as f32)
-                    } else {
-                        origin.y + cell.height * band.band_bottom as f32
-                    };
+                    // Clip strictly to the integer grid row boundary so departing edge rows
+                    // never linger half-clipped in the bottom sub-cell padding gap and pop out
+                    // when the animation settles.
+                    let clip_bottom = origin.y + cell.height * band.band_bottom as f32;
                     let clip = Bounds::from_corners(
                         point(clip_left, clip_top),
                         point(clip_right, clip_bottom),

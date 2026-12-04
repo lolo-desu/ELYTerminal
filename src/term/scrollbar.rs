@@ -55,6 +55,14 @@ impl Span {
         }
     }
 
+    pub(super) fn from_parts(history: usize, screen: usize, offset: usize) -> Self {
+        Self {
+            history,
+            screen: screen.max(1),
+            offset: offset.min(history),
+        }
+    }
+
     /// The thumb's share of the track.
     fn share(self) -> f32 {
         self.screen as f32 / (self.history + self.screen) as f32
@@ -238,6 +246,39 @@ impl TerminalView {
             .theme()
             .scrollbar_min_thumb()
             .to_pixels(window.rem_size());
+        if let Some(state) = self.herdr_state.as_mut()
+            && let Some(scroll) = state.focused_scroll.as_mut()
+            && scroll.max_offset_from_bottom > 0
+        {
+            let span = Span::from_parts(
+                scroll.max_offset_from_bottom,
+                scroll.viewport_rows,
+                scroll.offset_from_bottom,
+            );
+            let height = event.bounds.size.height;
+            let travel = height - thumb(span, height, min_thumb).1;
+            if travel <= Pixels::ZERO {
+                return;
+            }
+            let along = event.event.position.y - event.bounds.origin.y;
+            let anchor = drag.anchor.get().unwrap_or(along);
+            drag.anchor.set(Some(anchor));
+            let offset = span.offset_at(drag.from + (along - anchor) / travel);
+            if offset != scroll.offset_from_bottom {
+                scroll.offset_from_bottom = offset;
+                let socket = state.socket.clone();
+                let pane_id = scroll.pane_id.clone();
+                let wake = self.herdr_wake.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = super::herdr::api::scroll_pane(&socket, &pane_id, offset);
+                        let _ = wake.unbounded_send(());
+                    })
+                    .detach();
+                cx.notify();
+            }
+            return;
+        }
         let mut term = self.pty.term.lock();
         let span = Span::of(&term);
         let height = event.bounds.size.height;

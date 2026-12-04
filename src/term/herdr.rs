@@ -29,6 +29,7 @@ mod windows;
 use windows::{Program, client, connect, home, leader, running};
 
 pub use api::{HerdrState, HerdrTab, HerdrWorkspace};
+pub use config::{PrefixKey, prefix_key};
 
 /// How often the session's foreground program is checked.
 const CHECK: Duration = Duration::from_millis(350);
@@ -46,6 +47,36 @@ impl TerminalView {
     /// The current herdr state when herdr leads this terminal's foreground.
     pub fn herdr_state(&self) -> Option<&HerdrState> {
         self.herdr_state.as_ref()
+    }
+
+    /// Whether the user has pressed herdr's prefix key and herdr is awaiting a command key.
+    pub fn herdr_prefix_active(&self) -> bool {
+        self.herdr && self.herdr_prefix_active
+    }
+
+    /// Human-readable label for the configured herdr prefix shortcut (e.g. `Ctrl+X`).
+    pub fn herdr_prefix_label(&self) -> &str {
+        &self.herdr_prefix_key.label
+    }
+
+    /// Triggers herdr's "edit current terminal" action (equivalent to pressing `<prefix> e`, e.g. `Ctrl+X e`).
+    pub fn edit_in_herdr(&mut self, cx: &mut Context<Self>) {
+        let mut bytes = Vec::with_capacity(3);
+        let pk = &self.herdr_prefix_key;
+        if pk.alt {
+            bytes.push(0x1b);
+        }
+        if let Some(ch) = pk.key.chars().next() {
+            if pk.control && ch.is_ascii_alphabetic() {
+                bytes.push((ch.to_ascii_lowercase() as u8) - b'a' + 1);
+            } else {
+                bytes.push(ch as u8);
+            }
+        } else {
+            bytes.push(0x18); // Ctrl+X fallback
+        }
+        bytes.push(b'e');
+        self.input(bytes, cx);
     }
 
     /// Asks the herdr follower task to fetch a fresh snapshot at once.
@@ -68,6 +99,10 @@ impl TerminalView {
         self.herdr_state = state;
         self.herdr_ssh = ssh;
         self.herdr_tab_hidden = hidden;
+        if !runs {
+            self.herdr_prefix_active = false;
+            self.herdr_prefix_timer = None;
+        }
         if crop_changed {
             self.sync_pty_size();
         }

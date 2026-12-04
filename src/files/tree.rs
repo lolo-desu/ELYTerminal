@@ -46,15 +46,11 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let home = dirs::home_dir();
-        let root_label = match self.root.file_name() {
-            Some(name) if home.as_deref() != Some(self.root.as_path()) => {
-                sessions::one_line(&name.to_string_lossy())
-            }
-            _ => sessions::shown(&self.root, home.as_deref()),
-        };
+        // The drawer header itself represents `self.root`, so list its direct children at depth 0
+        // without duplicating the root folder row underneath.
+        self.open.insert(self.root.clone());
         let mut rows = Vec::new();
-        self.flatten(&self.root, root_label, 0, false, &mut rows);
+        self.flatten_children(&self.root, 0, false, &mut rows);
         let rows = Rc::new(rows);
         let count = rows.len();
         let files = cx.entity();
@@ -103,12 +99,26 @@ impl Files {
         if !open {
             return;
         }
+        self.flatten_children(path, depth + 1, inside, out);
+    }
+
+    fn flatten_children(
+        &self,
+        path: &Path,
+        child_depth: usize,
+        untracked: bool,
+        out: &mut Vec<FlatRow>,
+    ) {
+        let own = |path: &Path| self.marks.get(mark_key(path).as_ref()).copied();
+        let mark = own(path).or(untracked.then_some(GitStatus::Untracked));
+        let inside = mark == Some(GitStatus::Untracked);
+        let listing = self.listings.get(path);
         match listing {
             None => out.push(FlatRow {
                 key: format!("{}\0loading", key(path)).into(),
                 path: path.to_path_buf(),
                 label: String::new(),
-                depth: depth + 1,
+                depth: child_depth,
                 folder: false,
                 open: false,
                 loading: true,
@@ -121,7 +131,7 @@ impl Files {
                     let child = path.join(&entry.name);
                     let child_label = sessions::one_line(&entry.name.to_string_lossy());
                     if entry.folder {
-                        self.flatten(&child, child_label, depth + 1, inside, out);
+                        self.flatten(&child, child_label, child_depth, inside, out);
                     } else {
                         let (note, tone) = badge_parts(
                             own(&child).or(inside.then_some(GitStatus::Untracked)),
@@ -131,7 +141,7 @@ impl Files {
                             key: key(&child),
                             path: child,
                             label: child_label,
-                            depth: depth + 1,
+                            depth: child_depth,
                             folder: false,
                             open: false,
                             loading: false,
